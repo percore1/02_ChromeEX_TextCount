@@ -76,14 +76,17 @@ function loadPanel() {
   const ctx = loadSidepanel({
     document: { addEventListener() {}, getElementById: byId, createElement: makeElement },
     crypto: { randomUUID: () => String(++n) },
+    mammoth: { convertToHtml: async () => ({ value: 'Wordの本文' }) },
     chrome: {
       storage: { session: { set: async o => { Object.assign(saved, o); } } },
       runtime: { getURL: p => p },
       tabs: { create: ({ url }) => urls.push(url) }
     }
   });
+  ctx.processHtml = html => ctx.processPlainText(html); // DOMが要るため置き換える
   ctx.fetchSelection = () => ctx.displayResult({ ...ctx.processPlainText('ページの選択') });
   ctx.initOpenFullscreen();
+  ctx.initFileTab();
 
   const shown = [];
   const display = ctx.displayResult;
@@ -113,7 +116,15 @@ function loadPanel() {
     },
     current: () => vm.runInContext('lastResult && lastResult.rawText', ctx),
     choices: () => info.children.map(b => b.textContent),
-    choose: label => info.children.find(b => b.textContent.startsWith(label)).handlers.click()
+    choose: label => info.children.find(b => b.textContent.startsWith(label)).handlers.click(),
+    // 文字コードの選択欄。出ていなければnull
+    encoding: () => (byId('file-encoding').style.display === 'flex' ? byId('file-encoding-select').value : null),
+    setEncoding(value) {
+      const select = byId('file-encoding-select');
+      assert.ok(read('sidepanel.html').includes(`<option value="${value}">`));
+      select.value = value;
+      select.handlers.change({ target: select });
+    }
   };
   panel.tab('tab-file');
   return panel;
@@ -506,6 +517,121 @@ test('TC-08: 選ぶ前に別のファイルを開いたら、古い選択肢は�
   old.handlers.click();
   assert.equal(tab.current(), '新しい');
   assert.equal(tab.choices().length, 0);
+});
+
+// ﾌｫﾛｰ ﾈｺ（半角カナのShift_JIS）。UTF-8としても、結合記号などの3文字としてエラーなく読める
+const SJIS_FOLLOW_NEKO = [0xcc, 0xab, 0xdb, 0xb0, 0x20, 0xc8, 0xba];
+
+test('TC-08: UTF-8としても読める半角カナのShift_JISは、選ぶまで数えない', async () => {
+  const tab = loadPanel();
+  await tab.open('a.txt', toBuffer(SJIS_FOLLOW_NEKO));
+  assert.deepEqual(tab.shown, []);
+  assert.match(tab.info.textContent, /文字コードを判定できません/);
+  assert.equal(await tab.fullscreen(), null);
+
+  tab.choose('Shift_JIS');
+  assert.equal(tab.current(), 'ﾌｫﾛｰ ﾈｺ');
+  assert.equal(tab.byId('counted-length').textContent, '6');
+  assert.equal(tab.encoding(), 'shift_jis');
+  assert.equal(await tab.fullscreen(), 'ﾌｫﾛｰ ﾈｺ');
+});
+
+test('TC-08: UTF-8としても読める短いEUC-JPも、選ぶまで数えない', async () => {
+  for (const [expected, bytes] of [['文', [0xca, 0xb8]], ['息', [0xc2, 0xa9]]]) {
+    const tab = loadPanel();
+    await tab.open('a.txt', toBuffer(bytes));
+    assert.deepEqual(tab.shown, [], expected);
+    tab.choose('EUC-JP');
+    assert.equal(tab.current(), expected);
+  }
+});
+
+test('TC-08: 日本語・英数字・絵文字のUTF-8は、記号や他言語が混ざっても選ばせない', async () => {
+  const texts = [
+    '日本語', 'んか', '詳細販売', 'ｶﾀｶﾅ', '髙橋', '𠮷野家', 'plain ASCII 123', '',
+    '気温は25°Cです', 'α版の説明', 'カフェcafé', '①→②', 'おめでとう🎉', '👨\u200d👩\u200d👧', '❤\ufe0f'
+  ];
+  for (const text of texts) {
+    for (const bom of [[], [0xef, 0xbb, 0xbf]]) {
+      const tab = loadPanel();
+      await tab.open('a.txt', toBuffer([...bom, ...Buffer.from(text)]));
+      assert.deepEqual(tab.shown, [text]);
+      assert.equal(tab.encoding(), 'auto');
+      assert.match(tab.info.textContent, /UTF-8として読み込みました$/);
+    }
+  }
+});
+
+test('TC-08: 読み込んだあとも文字コードを選び直すと、同じファイルを数え直す', async () => {
+  // 「雨」のUTF-8（E9 9B A8）から先頭の1バイトが欠けたもの。Shift_JISの「岑」と区別できない
+  const tab = loadPanel();
+  await tab.open('a.txt', toBuffer([0x9b, 0xa8]));
+  assert.equal(tab.current(), '岑');
+  assert.match(tab.info.textContent, /Shift_JISとして読み込みました$/);
+
+  tab.setEncoding('utf-8');
+  assert.equal(tab.current(), '\uFFFD\uFFFD');
+  assert.equal(tab.byId('counted-length').textContent, '2');
+  assert.match(tab.info.textContent, /UTF-8として読み込みました（一部の文字を読めませんでした）/);
+  assert.equal(await tab.fullscreen(), '\uFFFD\uFFFD');
+
+  tab.setEncoding('shift_jis');
+  assert.equal(tab.current(), '岑');
+  tab.setEncoding('auto');
+  assert.equal(tab.current(), '岑');
+
+  await tab.open('b.txt', toBuffer([0xa4, 0xa2, 0xa4, 0xa4])); // EUC-JPの「あい」
+  tab.setEncoding('euc-jp');
+  assert.equal(tab.current(), 'あい');
+});
+
+test('TC-08: 自動判定に戻すと、決めきれないファイルは結果を消して選ばせる', async () => {
+  const tab = loadPanel();
+  await tab.open('a.txt', toBuffer(SJIS_FOLLOW_NEKO));
+  assert.equal(tab.encoding(), 'auto'); // 選ぶ前から選択欄を出す
+  tab.setEncoding('shift_jis');
+  assert.equal(tab.current(), 'ﾌｫﾛｰ ﾈｺ');
+  assert.equal(tab.info.classList.contains('error'), false);
+
+  tab.setEncoding('auto');
+  assert.equal(tab.current(), null);
+  assert.equal(await tab.fullscreen(), null);
+  assert.equal(tab.choices().length, 3);
+});
+
+test('TC-08: 文字コードの選択欄は、読み込み中・.docx・エラーでは出さず、前のファイルにも効かない', async () => {
+  const tab = loadPanel();
+  assert.equal(tab.encoding(), null);
+  await tab.open('a.txt', toBuffer(Buffer.from('前の原稿')));
+  tab.setEncoding('utf-8');
+
+  const next = slowFile('次の原稿');
+  const reading = tab.open('b.txt', next.buffer);
+  assert.equal(tab.encoding(), null);
+  tab.setEncoding('shift_jis'); // 読み込み中の操作
+  assert.equal(tab.current(), null);
+  next.release();
+  await reading;
+  assert.equal(tab.current(), '次の原稿');
+  assert.equal(tab.encoding(), 'auto'); // 前のファイルの指定を引き継がない
+
+  await tab.open('c.docx', toBuffer([1]));
+  assert.equal(tab.current(), 'Wordの本文');
+  assert.equal(tab.encoding(), null);
+  await tab.open('d.txt', toBuffer(Buffer.from('原稿')));
+  assert.equal(tab.encoding(), 'auto');
+  await tab.open('e.pdf', toBuffer([1]));
+  assert.match(tab.info.textContent, /対応していないファイル形式/);
+  assert.equal(tab.encoding(), null);
+});
+
+test('TC-08: 壊れたUTF-16を選んだら、選択欄は自動判定のままにする', async () => {
+  const tab = loadPanel();
+  await tab.open('a.txt', toBuffer([0xff, 0xfe, 0xe5, 0x65, 0x2c]));
+  assert.deepEqual(tab.shown, []);
+  tab.choose('UTF-16');
+  assert.equal(tab.current(), '日\uFFFD');
+  assert.equal(tab.encoding(), 'auto');
 });
 
 test('TC-09: ます調の文を体言止めにしない', async () => {

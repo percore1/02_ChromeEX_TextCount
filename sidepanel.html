@@ -45,6 +45,15 @@
       </div>
     </label>
     <div id="file-info" class="file-info" style="display:none"></div>
+    <div id="file-encoding" class="file-encoding" style="display:none">
+      <label for="file-encoding-select">文字コード（文字化けしたら選び直す）</label>
+      <select id="file-encoding-select">
+        <option value="auto">自動判定</option>
+        <option value="utf-8">UTF-8</option>
+        <option value="shift_jis">Shift_JIS</option>
+        <option value="euc-jp">EUC-JP</option>
+      </select>
+    </div>
   </div>
 
   <div id="status" class="status">テキストを選択・貼り付け・アップロードしてください</div>

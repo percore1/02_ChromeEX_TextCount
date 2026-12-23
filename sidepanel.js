@@ -220,9 +220,20 @@ function initFileTab() {
     dropZone.classList.remove('dragover');
     if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0], fileInfo);
   });
+
+  document.getElementById('file-encoding-select').addEventListener('change', (e) => {
+    if (loadedTextFile) readTextFile(e.target.value, fileInfo);
+  });
 }
 
 let fileReadSeq = 0;
+let loadedTextFile = null; // 読み込み済みの.txt。文字コードを選び直したときに、同じ中身を読み直す
+
+// .txtを読み込んでいる間だけ、文字コードの選択欄を出す
+function setLoadedTextFile(loaded) {
+  loadedTextFile = loaded;
+  document.getElementById('file-encoding').style.display = loaded ? 'flex' : 'none';
+}
 
 async function handleFile(file, fileInfo) {
   const seq = ++fileReadSeq;
@@ -231,18 +242,15 @@ async function handleFile(file, fileInfo) {
   fileInfo.classList.remove('error');
   fileInfo.textContent = `読み込み中: ${file.name}`;
   // 前のファイルの結果を、読み終わるまで見せない・全画面へ渡さない
+  setLoadedTextFile(null);
   setFileState(null, 'ファイルを読み込み中です');
 
   try {
     if (name.endsWith('.txt')) {
       const buffer = await file.arrayBuffer();
       if (seq !== fileReadSeq) return; // 後から選んだファイルを優先する
-      const text = decodeTextBuffer(buffer);
-      if (text === null) {
-        askEncoding(file, buffer, fileInfo, seq);
-        return;
-      }
-      showTextFile(file, text, fileInfo);
+      setLoadedTextFile({ file, bytes: new Uint8Array(buffer) });
+      readTextFile('auto', fileInfo);
     } else if (name.endsWith('.docx')) {
       const arrayBuffer = await file.arrayBuffer();
       const styleMap = [
@@ -274,13 +282,25 @@ async function handleFile(file, fileInfo) {
     if (seq !== fileReadSeq) return;
     fileInfo.classList.add('error');
     fileInfo.textContent = `エラー: ${e.message || 'ファイルの読み込みに失敗しました'}`;
+    setLoadedTextFile(null);
     setFileState(null);
   }
 }
 
-function showTextFile(file, text, fileInfo) {
+// 読み込み済みの.txtを、指定の文字コード（autoは自動判定）で読んで数え直す
+function readTextFile(choice, fileInfo) {
+  const { file, bytes } = loadedTextFile;
+  const select = document.getElementById('file-encoding-select');
+  // UTF-16は選択欄に無い（BOMで決まる）ので、自動判定のままにする
+  select.value = choice.startsWith('utf-16') ? 'auto' : choice;
+  const encoding = choice === 'auto' ? detectEncoding(bytes) : choice;
+  if (!encoding) {
+    askEncoding(fileInfo);
+    return;
+  }
+  const text = new TextDecoder(encoding).decode(bytes);
   fileInfo.classList.remove('error');
-  fileInfo.textContent = `${file.name}（${formatBytes(file.size)}）を読み込みました${text.includes('\uFFFD') ? '（一部の文字を読めませんでした）' : ''}`;
+  fileInfo.textContent = `${file.name}（${formatBytes(file.size)}）を${ENCODING_LABELS[encoding]}として読み込みました${text.includes('\uFFFD') ? '（一部の文字を読めませんでした）' : ''}`;
   setFileState(processPlainText(text));
 }
 
@@ -300,19 +320,29 @@ function bomEncoding(bytes) {
   return '';
 }
 
-// 文字コードを1つに決められたときだけ本文を返す。
+// 文字コードを1つに決められたときだけ、その名前を返す。
 // 決められないときはnullを返し、文字化けしたまま数えない
-function decodeTextBuffer(buffer) {
-  const bytes = new Uint8Array(buffer);
+function detectEncoding(bytes) {
   const bom = bomEncoding(bytes);
-  if (bom) return decodeStrict(bytes, bom);
+  if (bom) return decodeStrict(bytes, bom) === null ? null : bom;
 
+  const canRead = encoding => decodeStrict(bytes, encoding) !== null;
   const utf8 = decodeStrict(bytes, 'utf-8');
-  if (utf8 !== null) return utf8;
-  const sjis = decodeStrict(bytes, 'shift_jis');
+  if (utf8 !== null) {
+    return !(canRead('shift_jis') || canRead('euc-jp')) || looksNatural(utf8) ? 'utf-8' : null;
+  }
   // 一部が壊れたUTF-8やEUC-JPも、Shift_JISとしてエラーなく読めることがある
-  if (sjis === null || looksLikeBrokenUtf8(bytes) || decodeStrict(bytes, 'euc-jp') !== null) return null;
-  return sjis;
+  if (!canRead('shift_jis') || looksLikeBrokenUtf8(bytes) || canRead('euc-jp')) return null;
+  return 'shift_jis';
+}
+
+// 半角カナのShift_JISや短いEUC-JPは、偶然UTF-8としても読める（「ﾌｫﾛｰ」が結合記号やアラビア文字になる）。
+// 英数字以外の半分より多くが、日本語・約物・絵文字のときだけ、UTF-8と決めてよい。
+// 「©」「°」「é」などは、半角カナ2文字やEUC-JPの漢字（「©」と「息」）と同じ並びなので、数に入れない
+function looksNatural(text) {
+  const others = text.match(/[^\x00-\x7f]/gu) || [];
+  const natural = others.filter(c => /[\u200b-\u200d\u2010-\u205e\u2070-\u2bff\u3000-\u30ff\u3200-\u33ff\u4e00-\u9fff\uf900-\ufaff\ufe0f\ufe30-\ufe4f\uff01-\uffee\u{1f000}-\u{1faff}\u{20000}-\u{3ffff}]/u.test(c));
+  return others.length === 0 || natural.length * 2 > others.length;
 }
 
 // 正しいShift_JISでも「るあ」などは偶然UTF-8の1文字に見える。
@@ -330,8 +360,9 @@ const ENCODING_LABELS = {
 };
 
 // 文字コードごとの見え方を並べ、利用者に選んでもらう。選ぶまでは数えない
-function askEncoding(file, buffer, fileInfo, seq) {
-  const bytes = new Uint8Array(buffer);
+function askEncoding(fileInfo) {
+  const loaded = loadedTextFile;
+  const { file, bytes } = loaded;
   const bom = bomEncoding(bytes);
   fileInfo.classList.add('error');
   fileInfo.textContent = `${file.name}の文字コードを判定できません。正しく読めるものを選んでください。どれも読めないときは、UTF-8で保存し直してください。`;
@@ -341,9 +372,10 @@ function askEncoding(file, buffer, fileInfo, seq) {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'encoding-choice';
-    btn.textContent = `${ENCODING_LABELS[encoding]}：${text.slice(from, from + 30)}`;
+    // 化けた文字（結合記号や右から左に書く文字）が、文字コード名の表示を崩さないように囲む
+    btn.textContent = `${ENCODING_LABELS[encoding]}：\u2068\u00a0${text.slice(from, from + 30)}\u2069`;
     btn.addEventListener('click', () => {
-      if (seq === fileReadSeq) showTextFile(file, text, fileInfo);
+      if (loaded === loadedTextFile) readTextFile(encoding, fileInfo);
     });
     fileInfo.appendChild(btn);
   });
