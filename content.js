@@ -1,12 +1,44 @@
 let cachedResult = null;
 let cacheTimer = null;
+// 利用者が最後に選んだ範囲（ページ内ジャンプで探す範囲）
+let lastUserRange = null;
+// ジャンプ表示のために拡張機能自身が作った選択範囲
+let jumpRange = null;
+
+function isJumpSelection() {
+  const sel = window.getSelection();
+  if (!jumpRange || !sel || sel.rangeCount === 0) return false;
+  const r = sel.getRangeAt(0);
+  return r.startContainer === jumpRange.startContainer
+    && r.startOffset === jumpRange.startOffset
+    && r.endContainer === jumpRange.endContainer
+    && r.endOffset === jumpRange.endOffset;
+}
+
+// 利用者の選択だけを読む。ジャンプ表示の選択は無視する
+function readUserSelection() {
+  if (isJumpSelection()) return { hasSelection: false };
+  const result = processSelection();
+  if (result.hasSelection) {
+    lastUserRange = window.getSelection().getRangeAt(0).cloneRange();
+    cachedResult = result;
+  }
+  return result;
+}
+
+// node内で探し始める位置。利用者の選択範囲の外なら-1
+// 画面の作り直しで範囲がつぶれたときは、従来どおりページ全体を探す
+function searchStartIn(node) {
+  if (lastUserRange.collapsed) return 0;
+  if (!lastUserRange.intersectsNode(node)) return -1;
+  return node === lastUserRange.startContainer ? lastUserRange.startOffset : 0;
+}
 
 function triggerSelectionCheck() {
   clearTimeout(cacheTimer);
   cacheTimer = setTimeout(() => {
-    const result = processSelection();
+    const result = readUserSelection();
     if (result.hasSelection) {
-      cachedResult = result;
       chrome.runtime.sendMessage({ action: 'selectionChanged', data: result }, () => {
         void chrome.runtime.lastError;
       });
@@ -32,14 +64,22 @@ if (window.location.hostname === 'docs.google.com') {
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'getSelection') {
-    const liveResult = processSelection();
-    sendResponse(liveResult.hasSelection ? liveResult : (cachedResult || { hasSelection: false }));
+    const live = readUserSelection();
+    if (live.hasSelection) {
+      sendResponse(live);
+    } else {
+      // 依頼は全フレームに届き、最初の返事だけが採用される。
+      // 選択を持たないフレームは返事を遅らせ、持つフレームに先を譲る
+      const fallback = cachedResult || live;
+      setTimeout(() => sendResponse(fallback), cachedResult ? 40 : 120);
+    }
     return true;
   }
   if (request.action === 'highlightInPage') {
-    let ok = highlightInPage(request.keyword, request.occurrenceIndex || 0);
+    // 利用者が選択したことのないフレームではジャンプしない
+    let ok = !!lastUserRange && highlightInPage(request.keyword, request.occurrenceIndex || 0);
     // 単一ノード内で見つからない場合、要求があればクロスノード検索にフォールバック
-    if (!ok && request.allowCrossNode) {
+    if (!ok && lastUserRange && request.allowCrossNode) {
       ok = highlightCrossNodeInPage(request.keyword, request.occurrenceIndex || 0);
     }
     sendResponse({ ok });
@@ -77,7 +117,10 @@ function highlightCrossNodeInPage(prefix, occurrenceIndex) {
   let pageText = '';
   let node;
   while ((node = walker.nextNode())) {
-    const t = node.nodeValue || '';
+    const start = searchStartIn(node);
+    if (start < 0) continue;
+    // 選択開始より前は同じ長さの空白にして、位置を保ったまま検索対象から外す
+    const t = ' '.repeat(start) + (node.nodeValue || '').slice(start);
     segments.push({ node, text: t, offset: pageText.length });
     pageText += t;
   }
@@ -142,6 +185,7 @@ function locateAndScroll(segments, pageStart, pageEnd) {
     range.setStart(segments[startSegIdx].node, startOffset);
     range.setEnd(segments[endSegIdx].node, endOffset);
     const sel = window.getSelection();
+    jumpRange = range.cloneRange();
     sel.removeAllRanges();
     sel.addRange(range);
     const rect = range.getBoundingClientRect();
@@ -186,8 +230,10 @@ function highlightInPage(keyword, occurrenceIndex) {
   let nth = 0;
   let node;
   while ((node = walker.nextNode())) {
+    const start = searchStartIn(node);
+    if (start < 0) continue;
     const value = node.nodeValue || '';
-    let from = 0;
+    let from = start;
     while (from <= value.length) {
       const idx = value.indexOf(keyword, from);
       if (idx === -1) break;
@@ -197,6 +243,7 @@ function highlightInPage(keyword, occurrenceIndex) {
           range.setStart(node, idx);
           range.setEnd(node, idx + keyword.length);
           const sel = window.getSelection();
+          jumpRange = range.cloneRange();
           sel.removeAllRanges();
           sel.addRange(range);
           const rect = range.getBoundingClientRect();
@@ -272,6 +319,8 @@ function processSelection() {
     const fragment = range.cloneContents();
     const container = document.createElement('div');
     container.appendChild(fragment);
+    // cloneContentsは画面に出ないscript等の中身も複製するため、数える前に除く
+    container.querySelectorAll('script,style,noscript,template').forEach(el => el.remove());
 
     injectBlockNewlines(container);
 
@@ -327,7 +376,7 @@ function processSelection() {
     text = text.replace(citationRegex, '');
     if (beforeCitation !== text) appliedRules.push('引用元・参照・出典等の行を除外');
 
-    const urlRegex = /(https?:\/\/|www\.)[^ \t\n\r　]*/g;
+    const urlRegex = /(https?:\/\/|www\.)[\w\-.~:\/?#\[\]@!$&'()*+,;=%]*/g;
     const beforeUrl = text;
     text = text.replace(urlRegex, '');
     if (beforeUrl !== text) appliedRules.push('URL を除外');

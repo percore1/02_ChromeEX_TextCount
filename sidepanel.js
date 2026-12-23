@@ -24,16 +24,21 @@ document.addEventListener('DOMContentLoaded', () => {
 function initOpenFullscreen() {
   const btn = document.getElementById('open-fullscreen-btn');
   if (!btn) return;
-  btn.addEventListener('click', () => {
+  btn.addEventListener('click', async () => {
     const text = (lastResult && lastResult.rawText) || '';
-    const open = () => {
-      chrome.tabs.create({ url: chrome.runtime.getURL('review.html') });
-    };
-    if (chrome.storage && chrome.storage.local) {
-      chrome.storage.local.set({ reviewToolText: text }).then(open).catch(open);
-    } else {
-      open();
+    let hash = '';
+    if (text) {
+      // 渡すたびに別の鍵を使い、連打や複数ウィンドウで取り合わないようにする
+      const key = 'reviewToolText:' + crypto.randomUUID();
+      hash = '#' + key;
+      try {
+        await chrome.storage.session.set({ [key]: text });
+      } catch (e) {
+        // 全画面側が「引き継げませんでした」と表示する
+        console.warn('[TextCount] handoff failed:', e);
+      }
     }
+    chrome.tabs.create({ url: chrome.runtime.getURL('review.html') + hash });
   });
 }
 
@@ -80,8 +85,29 @@ function initTabs() {
       document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
       tab.classList.add('active');
       document.getElementById(tab.dataset.target).classList.add('active');
+      showInputResult(tab.dataset.target);
     });
   });
+}
+
+let selectionRequestSeq = 0;
+let fileResult = null;
+
+function isInputTabActive(id) {
+  return document.getElementById(id).classList.contains('active');
+}
+
+// 入力タブごとの結果に戻す（別の入力の結果を見せない）
+function showInputResult(target) {
+  if (target === 'tab-auto') {
+    displayResult(null);
+    fetchSelection();
+  } else if (target === 'tab-paste') {
+    const text = document.getElementById('paste-area').value;
+    displayResult(text.trim() ? processPlainText(text) : null);
+  } else {
+    displayResult(fileResult);
+  }
 }
 
 // ====== 自動同期（選択検出） ======
@@ -89,15 +115,19 @@ function initAutoSync() {
   fetchSelection();
 
   chrome.runtime.onMessage.addListener((message, sender) => {
-    if (message.action !== 'selectionChanged') return;
+    if (message.action !== 'selectionChanged' || !isInputTabActive('tab-auto')) return;
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      if (tabs[0] && sender.tab && sender.tab.id === tabs[0].id) {
+      if (isInputTabActive('tab-auto') && tabs[0] && sender.tab && sender.tab.id === tabs[0].id) {
+        selectionRequestSeq += 1; // 取得中の古い返事で上書きさせない
         displayResult(message.data);
       }
     });
   });
 
   chrome.tabs.onActivated.addListener(() => {
+    // 貼り付け・ファイルの結果は、ページのタブ切替で消さない
+    if (!isInputTabActive('tab-auto')) return;
+    lastResult = null;
     setSyncBadge(false);
     showStatus('テキストを選択・貼り付け・アップロードしてください');
     fetchSelection();
@@ -105,6 +135,11 @@ function initAutoSync() {
 }
 
 function fetchSelection() {
+  const seq = ++selectionRequestSeq;
+  const show = (res) => {
+    const latest = seq === selectionRequestSeq && isInputTabActive('tab-auto');
+    if (latest && res && res.hasSelection) displayResult(res);
+  };
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     if (!tabs || !tabs[0]) return;
     const tabId = tabs[0].id;
@@ -117,13 +152,13 @@ function fetchSelection() {
         }).then(() => {
           setTimeout(() => {
             chrome.tabs.sendMessage(tabId, { action: 'getSelection' }, (res) => {
-              if (!chrome.runtime.lastError && res && res.hasSelection) displayResult(res);
+              if (!chrome.runtime.lastError) show(res);
             });
           }, 100);
         }).catch(() => { /* 拡張不可ページ。サイレント */ });
         return;
       }
-      if (response && response.hasSelection) displayResult(response);
+      show(response);
     });
   });
 }
@@ -159,6 +194,7 @@ function initFileTab() {
 
   fileInput.addEventListener('change', (e) => {
     if (e.target.files[0]) handleFile(e.target.files[0], fileInfo);
+    e.target.value = ''; // 同じファイルを直して選び直したときも反応させる
   });
 
   dropZone.addEventListener('dragover', (e) => {
@@ -177,7 +213,11 @@ function initFileTab() {
   });
 }
 
+let fileReadSeq = 0;
+
 async function handleFile(file, fileInfo) {
+  const seq = ++fileReadSeq;
+  fileResult = null;
   const name = file.name.toLowerCase();
   fileInfo.style.display = 'block';
   fileInfo.classList.remove('error');
@@ -185,10 +225,10 @@ async function handleFile(file, fileInfo) {
 
   try {
     if (name.endsWith('.txt')) {
-      const text = await file.text();
-      fileInfo.textContent = `${file.name}（${formatBytes(file.size)}）を読み込みました`;
-      const result = processPlainText(text);
-      displayResult(result);
+      const text = decodeTextBuffer(await file.arrayBuffer());
+      if (seq !== fileReadSeq) return; // 後から選んだファイルを優先する
+      fileInfo.textContent = `${file.name}（${formatBytes(file.size)}）を読み込みました${text.includes('\uFFFD') ? '（一部の文字を読めませんでした）' : ''}`;
+      fileResult = processPlainText(text);
     } else if (name.endsWith('.docx')) {
       const arrayBuffer = await file.arrayBuffer();
       const styleMap = [
@@ -210,16 +250,37 @@ async function handleFile(file, fileInfo) {
         "p[style-name='サブタイトル'] => h2:fresh"
       ];
       const html = (await mammoth.convertToHtml({ arrayBuffer }, { styleMap })).value;
+      if (seq !== fileReadSeq) return;
       fileInfo.textContent = `${file.name}（${formatBytes(file.size)}）を読み込みました`;
-      const result = processHtml(html);
-      displayResult(result);
+      fileResult = processHtml(html);
     } else {
       throw new Error('対応していないファイル形式です（.txt / .docx のみ）');
     }
+    if (isInputTabActive('tab-file')) displayResult(fileResult);
   } catch (e) {
+    if (seq !== fileReadSeq) return;
     fileInfo.classList.add('error');
     fileInfo.textContent = `エラー: ${e.message || 'ファイルの読み込みに失敗しました'}`;
-    showStatus('テキストを選択・貼り付け・アップロードしてください');
+    if (isInputTabActive('tab-file')) displayResult(null);
+  }
+}
+
+// 文字コードを判定して読む。判定できないときは文字化けのまま数えず、エラーにする
+function decodeTextBuffer(buffer) {
+  const bytes = new Uint8Array(buffer);
+  const decode = (encoding, fatal) => new TextDecoder(encoding, { fatal }).decode(bytes);
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return decode('utf-16le', false);
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return decode('utf-16be', false);
+
+  const utf8 = decode('utf-8', false);
+  const broken = (utf8.match(/\uFFFD/g) || []).length;
+  const readable = (utf8.match(/[\u0080-\uFFFC]/g) || []).length;
+  // 数文字だけ壊れたUTF-8は、Shift_JISとみなさずそのまま読む
+  if (broken === 0 || readable > broken) return utf8;
+  try {
+    return decode('shift_jis', true);
+  } catch (e) {
+    throw new Error('文字コードを判定できません。UTF-8で保存し直してください');
   }
 }
 
@@ -283,7 +344,7 @@ function applyTextExclusions(text, appliedRules) {
   text = text.replace(citationRegex, '');
   if (beforeCitation !== text) appliedRules.push('引用元・参照・出典等の行を除外');
 
-  const urlRegex = /(https?:\/\/|www\.)[^ \t\n\r　]*/g;
+  const urlRegex = /(https?:\/\/|www\.)[\w\-.~:\/?#\[\]@!$&'()*+,;=%]*/g;
   const beforeUrl = text;
   text = text.replace(urlRegex, '');
   if (beforeUrl !== text) appliedRules.push('URL を除外');
@@ -479,14 +540,20 @@ function renderProofread(result) {
       errorBox.style.display = 'none';
     }
 
-    const { detectionCount, matched, manual } =
+    const { detectionCount, matched, manual, skipped } =
       window.Proofreading.checkText(text, rules);
+    if (!loadErr && skipped.length > 0) {
+      errorBox.style.display = 'block';
+      errorMsg.textContent = window.Proofreading.describeSkipped(skipped);
+    }
 
     const countEl = document.getElementById('proofread-count');
-    countEl.textContent = detectionCount.toLocaleString();
+    countEl.textContent = loadErr ? '—' : detectionCount.toLocaleString();
     countEl.classList.toggle('has-detection', detectionCount > 0);
 
     renderMatched(matched);
+    // 読み込み失敗を「問題なし」と見せない
+    if (loadErr) document.getElementById('proofread-empty').style.display = 'none';
     renderProofreadSource(text, matched);
     renderManual(manual);
   });

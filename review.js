@@ -23,20 +23,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // ルールの先読み
   if (window.Proofreading) {
     rulesStatus.textContent = 'ルール読込中...';
-    window.Proofreading.loadRules().then(rules => {
-      const err = window.Proofreading.getLoadError();
-      if (err) {
-        rulesStatus.textContent = 'ルール読み込み失敗';
-        rulesStatus.classList.add('error');
-        rulesError.style.display = 'block';
-        rulesErrorMsg.textContent = String(err.message || err);
-      } else {
-        rulesStatus.textContent = 'ルール ' + rules.length + ' 件 読み込み完了';
-        rulesStatus.classList.add('loaded');
-      }
-      // 既に入力があれば検出を走らせる
-      loadPendingText();
-    });
+    loadPendingText();
   }
 });
 
@@ -123,17 +110,21 @@ function initHeaderButtons() {
 
 // ====== サイドパネルから引き継いだテキストを読み込む ======
 function loadPendingText() {
-  if (!chrome || !chrome.storage || !chrome.storage.local) {
+  const key = location.hash.slice(1);
+  if (!key.startsWith('reviewToolText:')) {
     runProofreading();
     return;
   }
-  chrome.storage.local.get(['reviewToolText']).then(data => {
-    if (data && data.reviewToolText) {
-      inputArea.value = data.reviewToolText;
-      chrome.storage.local.remove(['reviewToolText']);
-    }
-    runProofreading();
-  }).catch(() => runProofreading());
+  chrome.storage.session.get(key).then(data => {
+    if (!data[key]) throw new Error('handoff text not found');
+    // 待っている間に入力された文章は上書きしない
+    if (!inputArea.value) inputArea.value = data[key];
+    history.replaceState(null, '', location.pathname);
+    return chrome.storage.session.remove(key);
+  }).catch(e => {
+    console.warn('[TextCount] handoff failed:', e);
+    inputArea.placeholder = 'サイドパネルの文章を引き継げませんでした。ここに貼り付けてください。';
+  }).then(runProofreading);
 }
 
 // ====== 校閲実行 ======
@@ -146,12 +137,25 @@ function runProofreading() {
   window.Proofreading.loadRules().then(rules => {
     const result = window.Proofreading.checkText(text, rules);
     lastResult = { text, ...result };
+    showRulesStatus(rules.length, result.skipped);
     renderPreview(text, result.matched);
     renderResults(lastResult);
     renderManual(result.manual);
     updateStat(statDetections, result.detectionCount);
     updateStat(statRules, result.matched.length);
   });
+}
+
+function showRulesStatus(ruleCount, skipped) {
+  const err = window.Proofreading.getLoadError();
+  const notice = err
+    ? 'ルールを読み込めないため、検査していません（' + (err.message || err) + '）'
+    : (skipped.length > 0 ? window.Proofreading.describeSkipped(skipped) : '');
+  rulesStatus.textContent = err ? 'ルール読み込み失敗' : 'ルール ' + ruleCount + ' 件 読み込み完了';
+  rulesStatus.classList.toggle('error', !!err);
+  rulesStatus.classList.toggle('loaded', !err);
+  rulesError.style.display = notice ? 'block' : 'none';
+  rulesErrorMsg.textContent = notice;
 }
 
 function updateStat(el, n) {
@@ -229,7 +233,9 @@ function renderResults(state) {
   if (!state || !state.matched || state.matched.length === 0) {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
-    empty.textContent = state && state.text
+    empty.textContent = window.Proofreading.getLoadError()
+      ? 'ルールを読み込めないため、検査していません'
+      : state && state.text
       ? '検出された項目はありません'
       : 'テキストを入力すると検出結果が表示されます';
     resultsList.appendChild(empty);

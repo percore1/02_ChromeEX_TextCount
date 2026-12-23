@@ -4655,7 +4655,7 @@ detection_type=exact として検出エンジン側で処理。文賢画面で�
 - rule_type: proofreading
 - severity: warning
 - detection_type: exact
-- キーワード: Youtube;youtube;iPhone;iphone;iphone;instagram;Instagram;Line;LINE
+- キーワード: Youtube;youtube;iphone;ｉＰｈｏｎｅ;instagram;Line
 - pattern: `Youtube|youtube|iphone|ｉＰｈｏｎｅ|instagram|Line(?!株式会社)`
 - 推奨ワード: YouTube;iPhone;Instagram;LINE
 - 表示メッセージ: 正式名称・商標表記と異なる可能性があります。
@@ -4672,7 +4672,7 @@ Youtube→YouTube / iphone→iPhone
 
 #### 実装メモ
 
-detection_type=exact として検出エンジン側で処理。文賢画面で初期OFFの項目も、このデータでは enabled=true として動作対象にしている。必要ならUIトグルで制御する。
+detection_type=exactとして検出エンジン側で処理。文賢画面で初期OFFの項目も、このデータではenabled=trueとして動作対象にしている。必要ならUIトグルで制御する。
 
 ---
 
@@ -4877,7 +4877,7 @@ detection_type=regex として検出エンジン側で処理。文賢画面で�
 - rule_type: review
 - severity: info
 - detection_type: heuristic
-- pattern: `(?<!です)(?<!ます)(?<!だ)(?<!である)[一-龥ぁ-んァ-ンー]+(?=。|$)`
+- pattern: `[一-龥ぁ-んァ-ンー]+(?<!です|ます|だ|である)(?=。|$)`
 - 推奨ワード: 文末を述語で閉じる
 - 表示メッセージ: 体言止めの可能性があります。多用していないか確認してください。
 - 文賢側の初期ON/OFF: True
@@ -4893,7 +4893,7 @@ detection_type=regex として検出エンジン側で処理。文賢画面で�
 
 #### 実装メモ
 
-detection_type=heuristic として検出エンジン側で処理。文賢画面で初期OFFの項目も、このデータでは enabled=true として動作対象にしている。必要ならUIトグルで制御する。
+detection_type=heuristicとして検出エンジン側で処理。文賢画面で初期OFFの項目も、このデータではenabled=trueとして動作対象にしている。必要ならUIトグルで制御する。
 
 ---
 
