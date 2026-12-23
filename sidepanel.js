@@ -327,16 +327,26 @@ function detectEncoding(bytes) {
   const bom = bomEncoding(bytes);
   if (bom) return decodeStrict(bytes, bom) === null ? null : bom;
 
-  const canRead = encoding => decodeStrict(bytes, encoding) !== null;
   const utf8 = decodeStrict(bytes, 'utf-8');
+  const shiftJis = decodeStrict(bytes, 'shift_jis');
   if (utf8 !== null) {
-    const shiftJisReadable = canRead('shift_jis');
-    if (shiftJisReadable && hasShiftJisAsciiTrail(bytes)) return null;
-    return !(shiftJisReadable || canRead('euc-jp')) || looksNatural(utf8) ? 'utf-8' : null;
+    if (utf8 === shiftJis) return 'utf-8';
+    if (shiftJis !== null && (hasShiftJisAsciiTrail(bytes) || hasCompetingJapaneseReading(utf8, shiftJis))) return null;
+    const hasOtherReading = shiftJis !== null || decodeStrict(bytes, 'euc-jp') !== null;
+    return !hasOtherReading || looksNatural(utf8) ? 'utf-8' : null;
   }
   // 一部が壊れたUTF-8やEUC-JPも、Shift_JISとしてエラーなく読めることがある
-  if (!canRead('shift_jis') || looksLikeBrokenUtf8(bytes) || canRead('euc-jp')) return null;
+  if (shiftJis === null || looksLikeBrokenUtf8(bytes) || decodeStrict(bytes, 'euc-jp') !== null) return null;
   return 'shift_jis';
+}
+
+// UTF-8側に漢字があっても、仮名や句読点がなければ読みを絞り込めない。
+// Shift_JIS側も、漢字・仮名・日本語の約物や英数字などで読める場合は選択を待つ。
+function hasCompetingJapaneseReading(utf8, shiftJis) {
+  const hasHan = /\p{Script=Han}/u.test(utf8);
+  const hasKanaOrPunctuation = /[ぁ-ゖァ-ヺー、。！？「」『』]/u.test(utf8);
+  const isJapaneseText = /^[\p{Script=Han}\u3000-\u30ff\uff01-\uff5e\t\r\n\x20-\x7e]+$/u.test(shiftJis);
+  return hasHan && !hasKanaOrPunctuation && isJapaneseText;
 }
 
 // 両方で厳密に読めるとき、Shift_JISの2バイト目がASCIIの範囲なら、

@@ -573,6 +573,48 @@ test('TC-08: Shift_JISの2バイト目がUTF-8でASCIIになる原稿は選択�
   assert.equal(await tab.fullscreen(), null);
 });
 
+test('TC-08: ASCIIのない短いShift_JISがUTF-8で漢字だけになるときは選択を待つ', async () => {
+  const cases = [
+    [[0xe8, 0x87, 0x88, 0xe6, 0x82, 0xbe], '臈悾', '閾域だ'],
+    [[0xe8, 0x87, 0x92, 0xe6, 0x82, 0xbe], '臒悾', '閾呈だ'],
+    [[0xe8, 0x87, 0x88, 0xe6, 0x90, 0x94], '臈搔', '閾域数']
+  ];
+  for (const [bytes, utf8, shiftJis] of cases) {
+    const buffer = toBuffer(bytes);
+    assert.equal(new TextDecoder('utf-8', { fatal: true }).decode(buffer), utf8);
+    assert.equal(new TextDecoder('shift_jis', { fatal: true }).decode(buffer), shiftJis);
+    const tab = loadPanel();
+    await tab.open('a.txt', buffer);
+    assert.deepEqual(tab.shown, [], shiftJis);
+    assert.match(tab.info.textContent, /文字コードを判定できません/);
+    assert.equal(tab.byId('results').style.display, 'none');
+    assert.equal(await tab.fullscreen(), null);
+
+    tab.choose('Shift_JIS');
+    assert.equal(tab.current(), shiftJis);
+    assert.equal(tab.byId('preview').textContent, shiftJis);
+    assert.equal(tab.byId('counted-length').textContent, '3');
+    assert.equal(await tab.fullscreen(), shiftJis);
+  }
+});
+
+test('TC-08: BOMなしの通常の日本語原稿はUTF-8として数える', async () => {
+  const cases = [
+    ['商品Aを購入しました。管理番号は123です。', '22'],
+    ['日本語の文章です。次の文も確認します。', '19'],
+    // Shift_JISでも「騾壼共繝舌せ」として厳密に復号できる。
+    ['通勤バス', '4']
+  ];
+  for (const [text, count] of cases) {
+    const tab = loadPanel();
+    await tab.open('a.txt', toBuffer(Buffer.from(text)));
+    assert.match(tab.info.textContent, /UTF-8として読み込みました$/);
+    assert.equal(tab.choices().length, 0);
+    assert.equal(tab.byId('counted-length').textContent, count);
+    assert.equal(await tab.fullscreen(), text);
+  }
+});
+
 test('TC-08: Shift_JISでも読める原稿にUTF-8のBOMがあれば自動で確定する', async () => {
   const tab = loadPanel();
   const text = '日本語ABC';
