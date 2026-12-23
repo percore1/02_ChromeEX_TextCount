@@ -254,12 +254,13 @@ async function handleFile(file, fileInfo) {
     } else if (name.endsWith('.docx')) {
       const arrayBuffer = await file.arrayBuffer();
       const styleMap = [
-        "p[style-name='見出し 1'] => h1:fresh",
-        "p[style-name='見出し 2'] => h2:fresh",
-        "p[style-name='見出し 3'] => h3:fresh",
-        "p[style-name='見出し 4'] => h4:fresh",
-        "p[style-name='見出し 5'] => h5:fresh",
-        "p[style-name='見出し 6'] => h6:fresh",
+        // Wordのスタイル名にはスペースを含む版もある
+        "p[style-name='見出し\x201'] => h1:fresh",
+        "p[style-name='見出し\x202'] => h2:fresh",
+        "p[style-name='見出し\x203'] => h3:fresh",
+        "p[style-name='見出し\x204'] => h4:fresh",
+        "p[style-name='見出し\x205'] => h5:fresh",
+        "p[style-name='見出し\x206'] => h6:fresh",
         "p[style-name='見出し1'] => h1:fresh",
         "p[style-name='見出し2'] => h2:fresh",
         "p[style-name='見出し3'] => h3:fresh",
@@ -276,7 +277,7 @@ async function handleFile(file, fileInfo) {
       fileInfo.textContent = `${file.name}（${formatBytes(file.size)}）を読み込みました`;
       setFileState(processHtml(html));
     } else {
-      throw new Error('対応していないファイル形式です（.txt / .docx のみ）');
+      throw new Error('対応していないファイル形式です（.txt / .docxのみ）');
     }
   } catch (e) {
     if (seq !== fileReadSeq) return;
@@ -329,11 +330,27 @@ function detectEncoding(bytes) {
   const canRead = encoding => decodeStrict(bytes, encoding) !== null;
   const utf8 = decodeStrict(bytes, 'utf-8');
   if (utf8 !== null) {
-    return !(canRead('shift_jis') || canRead('euc-jp')) || looksNatural(utf8) ? 'utf-8' : null;
+    const shiftJisReadable = canRead('shift_jis');
+    if (shiftJisReadable && hasShiftJisAsciiTrail(bytes)) return null;
+    return !(shiftJisReadable || canRead('euc-jp')) || looksNatural(utf8) ? 'utf-8' : null;
   }
   // 一部が壊れたUTF-8やEUC-JPも、Shift_JISとしてエラーなく読めることがある
   if (!canRead('shift_jis') || looksLikeBrokenUtf8(bytes) || canRead('euc-jp')) return null;
   return 'shift_jis';
+}
+
+// 両方で厳密に読めるとき、Shift_JISの2バイト目がASCIIの範囲なら、
+// UTF-8では同じバイトが独立した文字になり、復号結果が異なる。
+function hasShiftJisAsciiTrail(bytes) {
+  for (let i = 0; i < bytes.length; i++) {
+    const lead = bytes[i];
+    if ((lead >= 0x81 && lead <= 0x9f) || (lead >= 0xe0 && lead <= 0xfc)) {
+      const trail = bytes[i + 1];
+      if (trail >= 0x40 && trail <= 0x7e) return true;
+      i += 1;
+    }
+  }
+  return false;
 }
 
 // 半角カナのShift_JISや短いEUC-JPは、偶然UTF-8としても読める（「ﾌｫﾛｰ」が結合記号やアラビア文字になる）。
@@ -446,7 +463,7 @@ function applyTextExclusions(text, appliedRules) {
   const urlRegex = /(https?:\/\/|www\.)(?:[\w\-.~:\/?#\[\]@!$&'*+,;=%]|\([\w\-.~:\/?#\[\]@!$&'*+,;=%]*\))*/g;
   const beforeUrl = text;
   text = text.replace(urlRegex, '');
-  if (beforeUrl !== text) appliedRules.push('URL を除外');
+  if (beforeUrl !== text) appliedRules.push('URLを除外');
 
   const beforeMarker = text;
   text = text.replace(/[・●○►▶※]/g, '');
@@ -488,7 +505,7 @@ function processPlainText(text) {
   };
 }
 
-// HTML 用（.docx をmammothで変換した結果）
+// HTML用（.docxをmammothで変換した結果）
 function processHtml(html) {
   const container = document.createElement('div');
   container.innerHTML = html;
@@ -504,13 +521,13 @@ function processHtml(html) {
   const headings = container.querySelectorAll('h1,h2,h3,h4,h5,h6');
   if (headings.length > 0) {
     headings.forEach(el => el.remove());
-    appliedRules.push('h1〜h6 見出しを除外');
+    appliedRules.push('h1〜h6見出しを除外');
   }
 
   const blockquotes = container.querySelectorAll('blockquote');
   if (blockquotes.length > 0) {
     blockquotes.forEach(el => el.remove());
-    appliedRules.push('blockquote を除外');
+    appliedRules.push('blockquoteを除外');
   }
 
   let text = container.textContent;
@@ -658,7 +675,7 @@ function renderProofread(result) {
   });
 }
 
-// source_tab → CSS クラス名
+// source_tab → CSSクラス名
 function sourceTabClass(sourceTab) {
   switch (sourceTab) {
     case 'ルール校正': return 'source-tab-rule-correction';
@@ -709,14 +726,14 @@ function buildRuleCard(rule, occurrences) {
   const head = document.createElement('div');
   head.className = 'proofread-rule-head';
 
-  // severity バッジ
+  // severityバッジ
   const sev = rule.severity || 'info';
   const badge = document.createElement('span');
   badge.className = 'severity-badge severity-' + sev;
   badge.textContent = sev.toUpperCase();
   head.appendChild(badge);
 
-  // source_tab バッジ（ルール校正 / ルール推敲 / ルール推敲カテゴリ / チェックリスト）
+  // source_tabバッジ（ルール校正 / ルール推敲 / ルール推敲カテゴリ / チェックリスト）
   if (rule.sourceTab) {
     const stb = document.createElement('span');
     stb.className = 'source-tab-badge ' + sourceTabClass(rule.sourceTab);
@@ -724,7 +741,7 @@ function buildRuleCard(rule, occurrences) {
     head.appendChild(stb);
   }
 
-  // detection_type タグ
+  // detection_typeタグ
   if (rule.detectionType) {
     const dt = document.createElement('span');
     dt.className = 'detection-type-tag';
@@ -752,7 +769,7 @@ function buildRuleCard(rule, occurrences) {
       const chip = document.createElement('span');
       const kindCls = (occ.kind === 'sentence') ? ' kind-sentence' : ' kind-span';
       chip.className = 'match-chip' + kindCls;
-      // sentence は文冒頭20文字に省略、span はマッチテキストをそのまま
+      // sentenceは文冒頭20文字に省略、spanはマッチテキストをそのまま
       const display = (occ.kind === 'sentence')
         ? (occ.text.length > 20 ? occ.text.slice(0, 20) + '…' : occ.text)
         : occ.text;
@@ -803,7 +820,7 @@ function buildRuleCard(rule, occurrences) {
   return card;
 }
 
-// 校閲対象テキストを描画し、occurrences をハイライト（sentence は背景外側、span は内側に重ね描画）
+// 校閲対象テキストを描画し、occurrencesをハイライト（sentenceは背景外側、spanは内側に重ね描画）
 function renderProofreadSource(text, matched) {
   const section = document.getElementById('proofread-source-section');
   const container = document.getElementById('proofread-source');
@@ -819,12 +836,12 @@ function renderProofreadSource(text, matched) {
   const all = [];
   matched.forEach(m => m.occurrences.forEach(occ => all.push(occ)));
 
-  // sentence / span をそれぞれ独立に文字位置マップへ書き込む
+  // sentence / spanをそれぞれ独立に文字位置マップへ書き込む
   const sentenceAt = new Array(text.length + 1).fill(null);
   const spanAt = new Array(text.length + 1).fill(null);
 
   const sentenceOccs = all.filter(o => o.kind === 'sentence');
-  // sentence は短い範囲を優先（複数文ルールの重なりで内側のものが視認できるように）
+  // sentenceは短い範囲を優先（複数文ルールの重なりで内側のものが視認できるように）
   sentenceOccs.sort((a, b) => (a.end - a.start) - (b.end - b.start));
   sentenceOccs.forEach(o => {
     for (let i = o.start; i < o.end; i++) {
@@ -833,7 +850,7 @@ function renderProofreadSource(text, matched) {
   });
 
   const spanOccs = all.filter(o => o.kind !== 'sentence');
-  // span は先勝ち（既存挙動と同等）
+  // spanは先勝ち（既存挙動と同等）
   spanOccs.sort((a, b) => a.start - b.start || b.end - a.end);
   spanOccs.forEach(o => {
     for (let i = o.start; i < o.end; i++) {
@@ -841,7 +858,7 @@ function renderProofreadSource(text, matched) {
     }
   });
 
-  // 文字を線形に走査し、同じ (sentenceId, spanId) が続く区間ごとに DOM を作る
+  // 文字を線形に走査し、同じ (sentenceId, spanId) が続く区間ごとにDOMを作る
   let pos = 0;
   while (pos < text.length) {
     const curSent = sentenceAt[pos];
@@ -865,7 +882,7 @@ function renderProofreadSource(text, matched) {
       el.dataset.matchId = curSent.id;
       el.appendChild(leaf);
       el.addEventListener('click', (ev) => {
-        // 内側 span のクリックは span が処理。sentence 要素自体のクリック時のみジャンプ
+        // 内側spanのクリックはspanが処理。sentence要素自体のクリック時のみジャンプ
         if (ev.target === el || (ev.target.parentElement === el && !ev.target.classList.contains('kind-span'))) {
           jumpToMatch(curSent);
         }
@@ -912,11 +929,11 @@ function requestPageHighlight(occ) {
   const text = lastResult.rawText;
   const isSentence = occ.kind === 'sentence';
 
-  // 検索キー：span はそのまま、sentence は空白を畳んだ冒頭プレフィックス（content.js 側でさらに正規化）
+  // 検索キー：spanはそのまま、sentenceは空白を畳んだ冒頭プレフィックス（content.js側でさらに正規化）
   const key = occ.keyword;
   if (!key) return;
 
-  // 同一キーワードのうち何番目か（rawText 上で算出）
+  // 同一キーワードのうち何番目か（rawText上で算出）
   let nth = 0;
   let from = 0;
   while (from <= text.length) {

@@ -551,6 +551,41 @@ test('TC-08: UTF-8としても読める半角カナのShift_JISは、選ぶま�
   assert.equal(await tab.fullscreen(), 'ﾌｫﾛｰ ﾈｺ');
 });
 
+test('TC-08: Shift_JISの2バイト目がUTF-8でASCIIになる原稿は選択を待つ', async () => {
+  const bytes = toBuffer([0xe8, 0x87, 0x92, 0x6c, 0x3d, 0x31, 0x0a,
+    0xe8, 0x87, 0x92, 0x6c, 0x3d, 0x32, 0x0a, 0xc8, 0xba]);
+  const text = '閾値=1\n閾値=2\nﾈｺ';
+  const tab = loadPanel();
+  await tab.open('a.txt', bytes);
+  assert.deepEqual(tab.shown, []);
+  assert.match(tab.info.textContent, /文字コードを判定できません/);
+  assert.equal(tab.byId('results').style.display, 'none');
+  assert.equal(await tab.fullscreen(), null);
+
+  tab.choose('Shift_JIS');
+  assert.equal(tab.current(), text);
+  assert.equal(tab.byId('preview').textContent, text);
+  assert.equal(tab.byId('counted-length').textContent, '10');
+  assert.equal(await tab.fullscreen(), text);
+
+  tab.setEncoding('auto');
+  assert.equal(tab.byId('results').style.display, 'none');
+  assert.equal(await tab.fullscreen(), null);
+});
+
+test('TC-08: Shift_JISでも読める原稿にUTF-8のBOMがあれば自動で確定する', async () => {
+  const tab = loadPanel();
+  const text = '日本語ABC';
+  await tab.open('a.txt', toBuffer(Buffer.from(text)));
+  assert.match(tab.info.textContent, /文字コードを判定できません/);
+  assert.equal(await tab.fullscreen(), null);
+
+  await tab.open('a.txt', toBuffer([0xef, 0xbb, 0xbf, ...Buffer.from(text)]));
+  assert.match(tab.info.textContent, /UTF-8として読み込みました$/);
+  assert.equal(tab.byId('counted-length').textContent, '6');
+  assert.equal(await tab.fullscreen(), text);
+});
+
 test('TC-08: UTF-8としても読める短いEUC-JPも、選ぶまで数えない', async () => {
   for (const [expected, bytes] of [['文', [0xca, 0xb8]], ['息', [0xc2, 0xa9]]]) {
     const tab = loadPanel();
