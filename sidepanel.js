@@ -340,13 +340,25 @@ function detectEncoding(bytes) {
   return 'shift_jis';
 }
 
-// UTF-8側に漢字があっても、仮名や句読点がなければ読みを絞り込めない。
-// Shift_JIS側も、漢字・仮名・日本語の約物や英数字などで読める場合は選択を待つ。
+// 両方で厳密に読めるとき、Shift_JIS側の半角カナも日本語の読みとして扱う。
 function hasCompetingJapaneseReading(utf8, shiftJis) {
-  const hasHan = /\p{Script=Han}/u.test(utf8);
+  if (!/^[\p{L}\p{N}\p{P}\p{S}\p{Zs}\uff61-\uff9f\t\r\n]+$/u.test(shiftJis)) return false;
+
   const hasKanaOrPunctuation = /[ぁ-ゖァ-ヺー、。！？「」『』]/u.test(utf8);
-  const isJapaneseText = /^[\p{Script=Han}\u3000-\u30ff\uff01-\uff5e\t\r\n\x20-\x7e]+$/u.test(shiftJis);
-  return hasHan && !hasKanaOrPunctuation && isJapaneseText;
+  if (/[\uff61-\uff9f]/u.test(shiftJis)) {
+    // 日本語に添えた欧文の単語（caféなど）に含まれるアクセント付き文字は除く。
+    const text = hasKanaOrPunctuation ? utf8.replace(/[A-Za-zÀ-ÖØ-öø-ÿ]+/g,
+      word => /[A-Za-z].*[A-Za-z]/.test(word) ? '' : word) : utf8;
+    // UTF-8の2バイト文字は、Shift_JISの半角カナと重なる。単独の約物も選択の対象にする。
+    if (/[\u0080-\u07ff]/u.test(text)) return true;
+
+    // UTF-8の見出しも、Shift_JISで読むと漢字の間に半角カナが散らばることがある。
+    // 半角カナが続く、全角の仮名と並ぶ、または全角の仮名のある文に1文字だけ混じる読みを残す。
+    const hasKanaSequence = /[ｦ-ﾟ]{2}|[ぁ-ゖァ-ヺー][ｦ-ﾟ]|[ｦ-ﾟ][ぁ-ゖァ-ヺー]/u.test(shiftJis);
+    const hasSingleMixedKana = shiftJis.match(/[ｦ-ﾟ]/gu)?.length === 1 && /[ぁ-ゖァ-ヺー]/u.test(shiftJis);
+    if (!hasKanaSequence && !hasSingleMixedKana) return false;
+  }
+  return !hasKanaOrPunctuation && /\p{Script=Han}/u.test(utf8);
 }
 
 // 両方で厳密に読めるとき、Shift_JISの2バイト目がASCIIの範囲なら、

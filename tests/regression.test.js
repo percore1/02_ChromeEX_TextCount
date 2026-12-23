@@ -369,19 +369,27 @@ test('TC-02: URL直後の日本語を数える（ページの選択）', () => {
   assert.equal(processFakeSelection([['p', '詳細はhttps://example.com/をご覧ください。']]).countedLength, 11);
 });
 
-test('TC-02: URLのパス直後に続く日本語6文字を数える', async () => {
-  const text = 'https://example.com/path日本語テスト';
-  const pasted = loadSidepanel().processPlainText(text);
-  const selected = processFakeSelection([['p', text]]);
-  for (const result of [pasted, selected]) {
-    assert.equal(result.previewText, '日本語テスト');
-    assert.equal(result.countedLength, 6);
-  }
-
+test('TC-02: URLの直後に続く日本語6文字を3経路で数える', async () => {
+  const urls = [
+    'https://example.com', 'https://example.com/', 'https://example.com/path',
+    'http://example.com/path', 'www.example.com/path', 'https://example.com:8080/path',
+    'https://example.com/path%20name', 'https://example.com/path?a=1&b=2',
+    'https://example.com/path#section', 'https://example.com/wiki/Article_(topic)'
+  ];
+  const panel = loadSidepanel();
   const tab = loadPanel();
-  await tab.open('a.txt', toBuffer(Buffer.from(text)));
-  assert.equal(tab.byId('preview').textContent, '日本語テスト');
-  assert.equal(tab.byId('counted-length').textContent, '6');
+  for (const url of urls) {
+    const text = `${url}日本語テスト`;
+    const pasted = panel.processPlainText(text);
+    const selected = processFakeSelection([['p', text]]);
+    for (const result of [pasted, selected]) {
+      assert.equal(result.previewText, '日本語テスト', url);
+      assert.equal(result.countedLength, 6, url);
+    }
+    await tab.open('a.txt', toBuffer(Buffer.from(text)));
+    assert.equal(tab.byId('preview').textContent, '日本語テスト', url);
+    assert.equal(tab.byId('counted-length').textContent, '6', url);
+  }
 });
 
 test('TC-04: 画面に出ないscriptやstyleの中身を数えない', () => {
@@ -598,6 +606,81 @@ test('TC-08: ASCIIのない短いShift_JISがUTF-8で漢字だけになるとき
   }
 });
 
+test('TC-08: 半角カナ混在のShift_JISがUTF-8でも読めるときは選択を待つ', async () => {
+  const prefix = 'e88788e682be'; // 閾域だ
+  const cases = [
+    ...['\n', '-', '\r\n', '=', '/', ':', ' ', ''].map(separator => [
+      `${prefix}${Buffer.from(separator).toString('hex')}c8ba`, `閾域だ${separator}ﾈｺ`
+    ]),
+    [`${prefix}c2a7`, '閾域だﾂｧ'], // §
+    [`${prefix}c2b1`, '閾域だﾂｱ'], // ±
+    [`${prefix}c39740`, '閾域だﾃ諭'], // ×@、半角カナ1文字
+    [`${prefix}c3b7`, '閾域だﾃｷ'], // ÷
+    [`${prefix}c2b0`, '閾域だﾂｰ'], // °、長音
+    [`${prefix}c8a5`, '閾域だﾈ･'], // 中黒
+    [`${prefix}c8a1`, '閾域だﾈ｡'], // 句点
+    [`${prefix}d0b0`, '閾域だﾐｰ'], // キリル文字
+    [`${prefix}cfbb`, '閾域だﾏｻ'], // ギリシャ文字
+    [`${prefix}cabd`, '閾域だﾊｽ'], // IPA拡張
+    ['e88788e6a1b6deba', '閾域｡ｶﾞｺ'], // ｶﾞのバイトが別々のUTF-8文字にまたがる
+    ['e88788e6b6ba', '閾域ｶｺ'], // 半角カナ2文字がUTF-8側で漢字の一部になる
+    ['e88788e6b688e682be', '閾域ｶ域だ'], // 半角カナ1文字とひらがな
+    ['e88788e6b688e68380', '閾域ｶ域ム'], // 半角カナ1文字と全角カナ
+    ['e88788e682b6deba', '閾域じﾞｺ'], // ひらがなと半角カナ
+    ['e88788e683b6deba', '閾域Ωﾞｺ'], // 全角の単位記号と半角カナ
+    ['e88788e6a18340', '閾域｡ァ'], // 全角カナと半角句点
+    ['e38390e382b9c8ba', '繝舌せﾈｺ'], // UTF-8側にも全角カナがある「バスȺ」
+    ['e5889de69c9fe38390e382b9c8ba', '蛻晄悄繝舌せﾈｺ'], // 漢字・全角カナとラテン拡張文字
+    [`${prefix}c8bac39740`, '閾域だﾈｺﾃ諭'] // 半角カナ3文字
+  ];
+  const utf8 = new TextDecoder('utf-8', { fatal: true });
+  const shiftJis = new TextDecoder('shift_jis', { fatal: true });
+  for (const [hex, text] of cases) {
+    const bytes = toBuffer(Buffer.from(hex, 'hex'));
+    assert.notEqual(utf8.decode(bytes), text, hex);
+    assert.equal(shiftJis.decode(bytes), text, hex);
+    const tab = loadPanel();
+    // 前に開いたファイルの集計と本文も残さない。
+    await tab.open('previous.txt', toBuffer(Buffer.from('原稿です。')));
+    await tab.open('a.txt', bytes);
+    assert.deepEqual(tab.shown, ['原稿です。'], text);
+    assert.match(tab.info.textContent, /文字コードを判定できません/, text);
+    assert.equal(tab.current(), null, text);
+    assert.equal(tab.byId('results').style.display, 'none', text);
+    assert.equal(await tab.fullscreen(), null, text);
+
+    tab.choose('Shift_JIS');
+    assert.equal(tab.current(), text, hex);
+    assert.equal(tab.byId('preview').textContent, text, hex);
+    assert.equal(tab.byId('counted-length').textContent, String(text.replace(/\s/g, '').length), hex);
+    assert.equal(await tab.fullscreen(), text, hex);
+  }
+});
+
+test('TC-08: UTF-8の2バイト文字とShift_JISの半角カナ2文字が重なる全組み合わせを保留する', () => {
+  const panel = loadSidepanel();
+  // UTF-8の漢字のみの読みと、漢字に全角カナが続く読みでそれぞれ確かめる。
+  for (const text of ['臈悾', '初期バス']) {
+    for (let lead = 0xc2; lead <= 0xdf; lead++) {
+      for (let trail = 0xa1; trail <= 0xbf; trail++) {
+        const bytes = Uint8Array.from([...Buffer.from(text), lead, trail]);
+        assert.equal(panel.detectEncoding(bytes), null, Buffer.from(bytes).toString('hex'));
+      }
+    }
+  }
+});
+
+test('TC-08: Shift_JISのｶﾞとﾊﾟはUTF-8として読めないときも数えられる', async () => {
+  // ﾊﾟは2バイトともUTF-8の先頭バイトのため、連続するとUTF-8では復号できない。
+  const bytes = toBuffer([0x93, 0xfa, 0x96, 0x7b, 0xb6, 0xde, 0xca, 0xdf]);
+  assert.throws(() => new TextDecoder('utf-8', { fatal: true }).decode(bytes), TypeError);
+  const tab = loadPanel();
+  await tab.open('a.txt', bytes);
+  assert.match(tab.info.textContent, /Shift_JISとして読み込みました$/);
+  assert.equal(tab.byId('counted-length').textContent, '6');
+  assert.equal(await tab.fullscreen(), '日本ｶﾞﾊﾟ');
+});
+
 test('TC-08: BOMなしの通常の日本語原稿はUTF-8として数える', async () => {
   const cases = [
     ['商品Aを購入しました。管理番号は123です。', '22'],
@@ -611,6 +694,26 @@ test('TC-08: BOMなしの通常の日本語原稿はUTF-8として数える', as
     assert.match(tab.info.textContent, /UTF-8として読み込みました$/);
     assert.equal(tab.choices().length, 0);
     assert.equal(tab.byId('counted-length').textContent, count);
+    assert.equal(await tab.fullscreen(), text);
+  }
+});
+
+test('TC-08: BOMなしUTF-8の見出しと本文は文字コードの選択を挟まない', async () => {
+  const texts = [
+    '新製品', '新機能', '重要情報', '東日本', '品質管理', '商品一覧', '商品情報',
+    '入力画面', '概要', '締切', '完了報告', '文字数', '作業日報', '連絡事項',
+    '仕様変更', '東京', '営業時間', '注文番号', 'すし', '新しい原稿', '今月の予定',
+    '利用者向けの資料', '高橋さんへの連絡', 'カタカナの見出し', '通常の文章です。',
+    '午後に更新します。', '確認しました。明日お送りします。', 'お申し込みありがとうございます。',
+    '誤差は±1°Cです。', '§3の記載を確認しました。', '式は2×3÷6です。',
+    'ファイルはUTF-8で保存してください。', '受付は10:30からです。', 'テスト1：改行\r\n次の行です。',
+    '日程は7月5日です。', '申請番号は0012です。', 'カフェcafé', '通勤バス'
+  ];
+  for (const text of texts) {
+    const tab = loadPanel();
+    await tab.open('a.txt', toBuffer(Buffer.from(text)));
+    assert.match(tab.info.textContent, /UTF-8として読み込みました$/, text);
+    assert.equal(tab.choices().length, 0, text);
     assert.equal(await tab.fullscreen(), text);
   }
 });
