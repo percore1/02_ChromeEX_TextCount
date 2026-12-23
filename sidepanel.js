@@ -345,6 +345,7 @@ function hasCompetingJapaneseReading(utf8, shiftJis) {
   if (!/^[\p{L}\p{N}\p{P}\p{S}\p{Zs}\uff61-\uff9f\t\r\n]+$/u.test(shiftJis)) return false;
 
   const hasKanaOrPunctuation = /[ぁ-ゖァ-ヺー、。！？「」『』]/u.test(utf8);
+  const hasHan = /\p{Script=Han}/u.test(utf8);
   if (/[\uff61-\uff9f]/u.test(shiftJis)) {
     // 日本語に添えた欧文の単語（caféなど）に含まれるアクセント付き文字は除く。
     const text = hasKanaOrPunctuation ? utf8.replace(/[A-Za-zÀ-ÖØ-öø-ÿ]+/g,
@@ -352,13 +353,22 @@ function hasCompetingJapaneseReading(utf8, shiftJis) {
     // UTF-8の2バイト文字は、Shift_JISの半角カナと重なる。単独の約物も選択の対象にする。
     if (/[\u0080-\u07ff]/u.test(text)) return true;
 
+    const hasFullwidthKana = /[ぁ-ゖァ-ヺー]/u.test(shiftJis);
+    const halfwidthKanaCount = (shiftJis.match(/[ｦ-ﾟ]/gu) || []).length;
+    // 「臈悾の」と「閾域だ縺ｮ」のように、漢字の後ろに仮名が続くUTF-8と、
+    // 全角・半角の仮名が混じるShift_JISの両方で読めるときは、選択を待つ。
+    // 「原稿あり」のShift_JIS読みの「ゅ」のような小書きの仮名は、単独で判定の根拠にしない。
+    const hasFullsizeKana = /(?![ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶ])[ぁ-ゖァ-ヺ]/u.test(shiftJis);
+    if (hasFullsizeKana && halfwidthKanaCount > 0 &&
+        /^[\x00-\x7f]*\p{Script=Han}+[ぁ-ゖァ-ヺー]+[\x00-\x7f]*$/u.test(utf8)) return true;
+
     // UTF-8の見出しも、Shift_JISで読むと漢字の間に半角カナが散らばることがある。
     // 半角カナが続く、全角の仮名と並ぶ、または全角の仮名のある文に1文字だけ混じる読みを残す。
     const hasKanaSequence = /[ｦ-ﾟ]{2}|[ぁ-ゖァ-ヺー][ｦ-ﾟ]|[ｦ-ﾟ][ぁ-ゖァ-ヺー]/u.test(shiftJis);
-    const hasSingleMixedKana = shiftJis.match(/[ｦ-ﾟ]/gu)?.length === 1 && /[ぁ-ゖァ-ヺー]/u.test(shiftJis);
+    const hasSingleMixedKana = hasFullwidthKana && halfwidthKanaCount === 1;
     if (!hasKanaSequence && !hasSingleMixedKana) return false;
   }
-  return !hasKanaOrPunctuation && /\p{Script=Han}/u.test(utf8);
+  return !hasKanaOrPunctuation && hasHan;
 }
 
 // 両方で厳密に読めるとき、Shift_JISの2バイト目がASCIIの範囲なら、

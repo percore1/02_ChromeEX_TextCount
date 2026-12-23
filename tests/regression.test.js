@@ -670,6 +670,39 @@ test('TC-08: UTF-8の2バイト文字とShift_JISの半角カナ2文字が重な
   }
 });
 
+test('TC-08: UTF-8側にも仮名があるBOMなし短文は、Shift_JIS側にも仮名が混在すると選択を待つ', async () => {
+  const cases = [
+    ['臈悾の', '閾域だ縺ｮ'],
+    ['臒悾へ', '閾呈だ縺ｸ'],
+    ['臈悾のへ', '閾域だ縺ｮ縺ｸ']
+  ];
+  const shiftJis = new TextDecoder('shift_jis', { fatal: true });
+  for (const [utf8Text, shiftJisText] of cases) {
+    const bytes = Buffer.from(utf8Text);
+    assert.equal(shiftJis.decode(bytes), shiftJisText);
+    const tab = loadPanel();
+    await tab.open('a.txt', toBuffer(bytes));
+    assert.deepEqual(tab.shown, [], shiftJisText);
+    assert.equal(tab.byId('results').style.display, 'none');
+    assert.equal(await tab.fullscreen(), null);
+
+    tab.choose('Shift_JIS');
+    assert.equal(tab.byId('preview').textContent, shiftJisText);
+    assert.equal(tab.byId('counted-length').textContent, String(shiftJisText.length));
+    assert.equal(await tab.fullscreen(), shiftJisText);
+
+    tab.setEncoding('auto');
+    assert.equal(await tab.fullscreen(), null);
+    tab.choose('UTF-8');
+    assert.equal(tab.byId('counted-length').textContent, String(utf8Text.length));
+    assert.equal(await tab.fullscreen(), utf8Text);
+
+    await tab.open('bom.txt', toBuffer([0xef, 0xbb, 0xbf, ...bytes]));
+    assert.equal(tab.choices().length, 0);
+    assert.equal(await tab.fullscreen(), utf8Text);
+  }
+});
+
 test('TC-08: Shift_JISのｶﾞとﾊﾟはUTF-8として読めないときも数えられる', async () => {
   // ﾊﾟは2バイトともUTF-8の先頭バイトのため、連続するとUTF-8では復号できない。
   const bytes = toBuffer([0x93, 0xfa, 0x96, 0x7b, 0xb6, 0xde, 0xca, 0xdf]);
@@ -702,7 +735,7 @@ test('TC-08: BOMなしUTF-8の見出しと本文は文字コードの選択を�
   const texts = [
     '新製品', '新機能', '重要情報', '東日本', '品質管理', '商品一覧', '商品情報',
     '入力画面', '概要', '締切', '完了報告', '文字数', '作業日報', '連絡事項',
-    '仕様変更', '東京', '営業時間', '注文番号', 'すし', '新しい原稿', '今月の予定',
+    '仕様変更', '東京', '営業時間', '注文番号', 'すし', '新しい原稿', '今月の予定', '原稿あり',
     '利用者向けの資料', '高橋さんへの連絡', 'カタカナの見出し', '通常の文章です。',
     '午後に更新します。', '確認しました。明日お送りします。', 'お申し込みありがとうございます。',
     '誤差は±1°Cです。', '§3の記載を確認しました。', '式は2×3÷6です。',
