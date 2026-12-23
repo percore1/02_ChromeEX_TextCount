@@ -12,6 +12,7 @@
   let cachedRules = null;
   let loadPromise = null;
   let loadError = null;
+  let brokenRules = []; // 読み込めなかったルール
 
   // ====== ルール読み込み ======
   function loadRules() {
@@ -25,16 +26,27 @@
       })
       .then(rules => {
         if (!Array.isArray(rules)) throw new Error('rules is not an array');
-        cachedRules = rules
-          .filter(r => r && r.enabled !== false)
-          .map(normalizeRule);
+        const ok = [];
+        const broken = [];
+        rules.forEach((raw, index) => {
+          if (raw && raw.enabled === false) return;
+          try {
+            ok.push(normalizeRule(raw));
+          } catch (e) {
+            // 壊れた1件だけを外し、残りのルールは動かす
+            broken.push({ id: String(raw && raw.id != null ? raw.id : (index + 1) + '件目'), reason: 'データが壊れています' });
+          }
+        });
+        if (ok.length === 0) throw new Error('有効なルールがありません');
+        cachedRules = ok;
+        brokenRules = broken;
         loadError = null;
         return cachedRules;
       })
       .catch(err => {
         loadError = err;
-        cachedRules = [];
-        return cachedRules;
+        loadPromise = null; // 次の呼び出しで読み直す
+        return [];
       });
 
     return loadPromise;
@@ -82,7 +94,9 @@
   // 検出時はマスク済みテキストを使うが、表示・抽出は原文を使う
   function maskUrls(text) {
     if (!text) return '';
-    const URL_REGEX = /(https?:\/\/|www\.)[^\s　]+/g;
+    // 日本語は空白で区切らないため、URLに使えるASCII文字だけをURLとみなす。
+    // 半角の丸括弧は、URLの中で対になっているときだけURLとみなす
+    const URL_REGEX = /(https?:\/\/|www\.)(?:[\w\-.~:\/?#\[\]@!$&'*+,;=%]|\([\w\-.~:\/?#\[\]@!$&'*+,;=%]*\))*/g;
     let masked = '';
     let lastEnd = 0;
     let m;
@@ -153,32 +167,42 @@
     };
   }
 
+  // 長い語句から順に探し、同じ場所を二重に数えない（例：「Eメール」の中の「メール」）
+  function collectKeywordHits(text, keywords) {
+    const hits = [];
+    const used = new Uint8Array(text.length);
+    const ordered = [...new Set(keywords)].sort((a, b) => b.length - a.length);
+    ordered.forEach(kw => {
+      let idx = text.indexOf(kw);
+      while (idx !== -1) {
+        const end = idx + kw.length;
+        const free = !used.subarray(idx, end).includes(1);
+        if (free) {
+          used.fill(1, idx, end);
+          hits.push({ start: idx, end, keyword: kw });
+        }
+        idx = text.indexOf(kw, free ? end : idx + 1);
+      }
+    });
+    return hits;
+  }
+
   // ====== Detectors ======
   // text: URL マスク済みの検出用テキスト
   // originalText: ハイライト・表示用の原文（builder にだけ渡す）
   function detectExact(text, rule, originalText) {
-    const out = [];
-    rule.keywords.forEach(kw => {
-      if (!kw) return;
-      let from = 0;
-      while (from <= text.length) {
-        const idx = text.indexOf(kw, from);
-        if (idx === -1) break;
-        out.push(buildSpanOccurrence(originalText, idx, idx + kw.length, kw));
-        from = idx + kw.length;
-      }
-    });
-    return out;
+    if (rule.keywords.length === 0) throw new Error('検出する語句が未登録です');
+    return collectKeywordHits(text, rule.keywords)
+      .map(h => buildSpanOccurrence(originalText, h.start, h.end, h.keyword));
   }
 
   function detectRegex(text, rule, originalText) {
-    if (!rule.pattern) return [];
+    if (!rule.pattern) throw new Error('検出パターンが未登録です');
     let re;
     try {
       re = new RegExp(rule.pattern, 'gu');
     } catch (e) {
-      console.warn('[proofreading] invalid regex (rule ' + rule.id + '):', e.message);
-      return [];
+      throw new Error('正規表現が不正です: ' + e.message);
     }
     const out = [];
     let m;
@@ -224,7 +248,7 @@
 
   function detectSentenceMetric(text, rule, originalText) {
     const conds = parseMetricPattern(rule.pattern);
-    if (!conds) return [];
+    if (!conds) throw new Error('条件を解釈できません');
     // マスク済みテキストで文分割：URL は空白扱いになり文字数・読点数から自然に除外される
     const sentences = splitSentences(text);
     const out = [];
@@ -246,7 +270,7 @@
     if (/alias_groups/i.test(p))           return detectAliasGroups(text, p, originalText);
     if (/same_sentence_ending/i.test(p))   return detectSameSentenceEnding(text, originalText);
     if (/same_particle/i.test(p))          return detectSameParticle(text, originalText);
-    return [];
+    throw new Error('この連続判定には未対応です');
   }
 
   function detectAliasGroups(text, pattern, originalText) {
@@ -256,19 +280,8 @@
       .map(g => g.split('/').map(s => s.trim()).filter(s => s.length > 0));
     const out = [];
     groups.forEach(variants => {
-      const hits = [];
-      const seen = new Set();
-      variants.forEach(v => {
-        let from = 0;
-        while (from <= text.length) {
-          const idx = text.indexOf(v, from);
-          if (idx === -1) break;
-          hits.push({ start: idx, end: idx + v.length, keyword: v });
-          seen.add(v);
-          from = idx + v.length;
-        }
-      });
-      if (seen.size >= 2) {
+      const hits = collectKeywordHits(text, variants);
+      if (new Set(hits.map(h => h.keyword)).size >= 2) {
         hits.forEach(h => out.push(buildSpanOccurrence(originalText, h.start, h.end, h.keyword)));
       }
     });
@@ -321,26 +334,13 @@
 
   // ====== Heuristic ======
   function detectHeuristic(text, rule, originalText) {
-    const cat = rule.category || '';
-    if (cat === '体言止めのハイライト' || cat === '過剰な丁寧語') {
-      return detectRegex(text, rule, originalText);
-    }
-    if (cat === '主述関係が不明瞭') {
-      const sentences = splitSentences(text);
-      const out = [];
-      sentences.forEach(sent => {
-        const sLen = sent.text.replace(/\s/g, '').length;
-        if (sLen >= 80) {
-          const occ = buildSentenceOccurrence(originalText, sent);
-          if (occ.end > occ.start) out.push(occ);
-        }
-      });
-      return out;
-    }
-    if (rule.pattern && !/(sentence_length|comma_count|same_|alias_groups)/.test(rule.pattern)) {
-      return detectRegex(text, rule, originalText);
-    }
-    return [];
+    const p = rule.pattern || '';
+    // しきい値はルールデータを正とする（カテゴリ名では分岐しない）。
+    // 「A OR B」は解釈できる最初の条件だけを使う。modifier_chainは従来どおり未対応
+    const metric = p.split(/\s+OR\s+/).find(term => parseMetricPattern(term));
+    if (metric) return detectSentenceMetric(text, { ...rule, pattern: metric }, originalText);
+    if (/(sentence_length|comma_count|same_|alias_groups)/.test(p)) throw new Error('この条件には未対応です');
+    return detectRegex(text, rule, originalText);
   }
 
   // ====== ディスパッチャ ======
@@ -348,6 +348,7 @@
     const list = rules || cachedRules || [];
     const matched = [];
     const manualList = [];
+    const skipped = brokenRules.slice(); // 検査できなかったルール。画面で知らせる
     let totalCount = 0;
     let matchIdCounter = 0;
 
@@ -383,10 +384,11 @@
             occurrences = detectHeuristic(detectionText, rule, originalText);
             break;
           default:
-            occurrences = [];
+            throw new Error('未対応のdetection_typeです: ' + rule.detectionType);
         }
       } catch (e) {
         console.warn('[proofreading] detector error (rule ' + rule.id + '):', e);
+        skipped.push({ id: rule.id, title: rule.title, reason: e.message });
         occurrences = [];
       }
 
@@ -407,6 +409,7 @@
       detectionCount: totalCount,
       matched,
       manual: manualList,
+      skipped,
       // 旧UI互換: checklist プロパティも維持
       checklist: manualList
     };
@@ -422,10 +425,16 @@
     return Array.from(map.entries()).map(([category, items]) => ({ category, items }));
   }
 
+  function describeSkipped(skipped) {
+    const items = skipped.map(s => (s.title || 'ルール' + s.id) + '（' + s.reason + '）');
+    return '検査していないルールが' + skipped.length + '件あります：' + items.join('、');
+  }
+
   window.Proofreading = {
     loadRules,
     getLoadError,
     checkText,
+    describeSkipped,
     groupByCategory,
     _internals: { splitSentences, normalizeRule, parseMetricPattern, evalMetric, maskUrls }
   };

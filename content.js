@@ -1,12 +1,53 @@
 let cachedResult = null;
 let cacheTimer = null;
+// 利用者が最後に選んだ範囲（ページ内ジャンプで探す範囲）
+let lastUserRange = null;
+// ジャンプ表示のために拡張機能自身が作った選択範囲。
+// 利用者が選択を動かした時点でnullに戻し、同じ場所の選び直しを無視しない
+let jumpRange = null;
+
+// 今の選択がジャンプ表示のままか。違っていれば、ジャンプの記録を捨てる
+function isJumpSelection() {
+  if (!jumpRange) return false;
+  const sel = window.getSelection();
+  const r = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+  const same = !!r
+    && r.startContainer === jumpRange.startContainer
+    && r.startOffset === jumpRange.startOffset
+    && r.endContainer === jumpRange.endContainer
+    && r.endOffset === jumpRange.endOffset;
+  if (!same) jumpRange = null;
+  return same;
+}
+
+// 利用者の選択だけを読む。ジャンプ表示の選択は無視する
+function readUserSelection() {
+  if (isJumpSelection()) return { hasSelection: false };
+  const result = processSelection();
+  if (result.hasSelection) {
+    lastUserRange = window.getSelection().getRangeAt(0).cloneRange();
+    cachedResult = result;
+  }
+  return result;
+}
+
+// node内で探す範囲 [開始, 終了]。利用者の選択範囲の外ならnull
+// 画面の作り直しで範囲がつぶれたときは、従来どおりページ全体を探す
+function searchBoundsIn(node) {
+  const length = (node.nodeValue || '').length;
+  if (lastUserRange.collapsed) return [0, length];
+  if (!lastUserRange.intersectsNode(node)) return null;
+  return [
+    node === lastUserRange.startContainer ? lastUserRange.startOffset : 0,
+    node === lastUserRange.endContainer ? lastUserRange.endOffset : length
+  ];
+}
 
 function triggerSelectionCheck() {
   clearTimeout(cacheTimer);
   cacheTimer = setTimeout(() => {
-    const result = processSelection();
+    const result = readUserSelection();
     if (result.hasSelection) {
-      cachedResult = result;
       chrome.runtime.sendMessage({ action: 'selectionChanged', data: result }, () => {
         void chrome.runtime.lastError;
       });
@@ -14,7 +55,15 @@ function triggerSelectionCheck() {
   }, 150);
 }
 
-document.addEventListener('selectionchange', triggerSelectionCheck, true);
+// 150ミリ秒の待ちを挟むと、途中の「別の範囲」を見落とす。選択が動いたらすぐ確かめる
+document.addEventListener('selectionchange', () => {
+  isJumpSelection();
+  triggerSelectionCheck();
+}, true);
+// 利用者の操作でだけ起きる。同じ語をすばやく選び直し、selectionchangeが1回にまとまる場合に備える
+document.addEventListener('selectstart', (e) => {
+  if (!e.defaultPrevented) jumpRange = null;
+});
 document.addEventListener('mouseup', triggerSelectionCheck);
 document.addEventListener('keyup', triggerSelectionCheck);
 
@@ -32,14 +81,22 @@ if (window.location.hostname === 'docs.google.com') {
 
 chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'getSelection') {
-    const liveResult = processSelection();
-    sendResponse(liveResult.hasSelection ? liveResult : (cachedResult || { hasSelection: false }));
+    const live = readUserSelection();
+    if (live.hasSelection) {
+      sendResponse(live);
+    } else {
+      // 依頼は全フレームに届き、最初の返事だけが採用される。
+      // 選択を持たないフレームは返事を遅らせ、持つフレームに先を譲る
+      const fallback = cachedResult || live;
+      setTimeout(() => sendResponse(fallback), cachedResult ? 40 : 120);
+    }
     return true;
   }
   if (request.action === 'highlightInPage') {
-    let ok = highlightInPage(request.keyword, request.occurrenceIndex || 0);
+    // 利用者が選択したことのないフレームではジャンプしない
+    let ok = !!lastUserRange && highlightInPage(request.keyword, request.occurrenceIndex || 0);
     // 単一ノード内で見つからない場合、要求があればクロスノード検索にフォールバック
-    if (!ok && request.allowCrossNode) {
+    if (!ok && lastUserRange && request.allowCrossNode) {
       ok = highlightCrossNodeInPage(request.keyword, request.occurrenceIndex || 0);
     }
     sendResponse({ ok });
@@ -77,7 +134,10 @@ function highlightCrossNodeInPage(prefix, occurrenceIndex) {
   let pageText = '';
   let node;
   while ((node = walker.nextNode())) {
-    const t = node.nodeValue || '';
+    const bounds = searchBoundsIn(node);
+    if (!bounds) continue;
+    // 選択開始より前は同じ長さの空白にして、位置を保ったまま検索対象から外す
+    const t = ' '.repeat(bounds[0]) + (node.nodeValue || '').slice(bounds[0], bounds[1]);
     segments.push({ node, text: t, offset: pageText.length });
     pageText += t;
   }
@@ -142,6 +202,7 @@ function locateAndScroll(segments, pageStart, pageEnd) {
     range.setStart(segments[startSegIdx].node, startOffset);
     range.setEnd(segments[endSegIdx].node, endOffset);
     const sel = window.getSelection();
+    jumpRange = range.cloneRange();
     sel.removeAllRanges();
     sel.addRange(range);
     const rect = range.getBoundingClientRect();
@@ -186,8 +247,10 @@ function highlightInPage(keyword, occurrenceIndex) {
   let nth = 0;
   let node;
   while ((node = walker.nextNode())) {
-    const value = node.nodeValue || '';
-    let from = 0;
+    const bounds = searchBoundsIn(node);
+    if (!bounds) continue;
+    const value = (node.nodeValue || '').slice(0, bounds[1]);
+    let from = bounds[0];
     while (from <= value.length) {
       const idx = value.indexOf(keyword, from);
       if (idx === -1) break;
@@ -197,6 +260,7 @@ function highlightInPage(keyword, occurrenceIndex) {
           range.setStart(node, idx);
           range.setEnd(node, idx + keyword.length);
           const sel = window.getSelection();
+          jumpRange = range.cloneRange();
           sel.removeAllRanges();
           sel.addRange(range);
           const rect = range.getBoundingClientRect();
@@ -272,6 +336,8 @@ function processSelection() {
     const fragment = range.cloneContents();
     const container = document.createElement('div');
     container.appendChild(fragment);
+    // cloneContentsは画面に出ないscript等の中身も複製するため、数える前に除く
+    container.querySelectorAll('script,style,noscript,template').forEach(el => el.remove());
 
     injectBlockNewlines(container);
 
@@ -327,7 +393,8 @@ function processSelection() {
     text = text.replace(citationRegex, '');
     if (beforeCitation !== text) appliedRules.push('引用元・参照・出典等の行を除外');
 
-    const urlRegex = /(https?:\/\/|www\.)[^ \t\n\r　]*/g;
+    // 半角の丸括弧は、URLの中で対になっているときだけURLとみなす
+    const urlRegex = /(https?:\/\/|www\.)(?:[\w\-.~:\/?#\[\]@!$&'*+,;=%]|\([\w\-.~:\/?#\[\]@!$&'*+,;=%]*\))*/g;
     const beforeUrl = text;
     text = text.replace(urlRegex, '');
     if (beforeUrl !== text) appliedRules.push('URL を除外');

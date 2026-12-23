@@ -207,6 +207,43 @@ body {
   color: #c5221f;
 }
 
+.encoding-choice {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  padding: 6px 8px;
+  background: #fff;
+  border: 1px solid #1a73e8;
+  border-radius: 3px;
+  color: #1a73e8;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.encoding-choice:hover {
+  background: #e8f0fe;
+}
+
+.file-encoding {
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 11px;
+  color: #555;
+}
+
+.file-encoding select {
+  padding: 5px 6px;
+  background: #fff;
+  border: 1px solid #1a73e8;
+  border-radius: 3px;
+  color: #1a73e8;
+  font-size: 12px;
+  cursor: pointer;
+}
+
 /* ステータス / 結果 */
 .status {
   padding: 18px 14px;

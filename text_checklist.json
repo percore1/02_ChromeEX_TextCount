@@ -5862,7 +5862,7 @@
     "source_tab": "ルール校正",
     "enabled": true,
     "category": "気をつけるべき商標と固有名詞",
-    "keyword": "Youtube;youtube;iPhone;iphone;iphone;instagram;Instagram;Line;LINE",
+    "keyword": "Youtube;youtube;iphone;ｉＰｈｏｎｅ;instagram;Line",
     "recommended_word": "YouTube;iPhone;Instagram;LINE",
     "morphological_setting": "",
     "check_item": "商標・固有名詞の表記揺れを検出する",
@@ -5884,7 +5884,7 @@
     "source_from": "文賢公式ヘルプURL + 添付キャプチャ",
     "default_enabled_in_bunken": true,
     "screenshot_enabled": true,
-    "implementation_note": "detection_type=exact として検出エンジン側で処理。文賢画面で初期OFFの項目も、このデータでは enabled=true として動作対象にしている。必要ならUIトグルで制御する。"
+    "implementation_note": "detection_type=exactとして検出エンジン側で処理。文賢画面で初期OFFの項目も、このデータではenabled=trueとして動作対象にしている。必要ならUIトグルで制御する。"
   },
   {
     "id": 204,
@@ -6108,7 +6108,7 @@
     "rule_type": "review",
     "severity": "info",
     "detection_type": "heuristic",
-    "pattern": "(?<!です)(?<!ます)(?<!だ)(?<!である)[一-龥ぁ-んァ-ンー]+(?=。|$)",
+    "pattern": "[一-龥ぁ-んァ-ンー]+(?<!です|ます|だ|である)(?=。|$)",
     "message": "体言止めの可能性があります。多用していないか確認してください。",
     "examples": "本日のテーマは売上改善。",
     "auto_detectable": true,
@@ -6116,7 +6116,7 @@
     "source_from": "文賢公式ヘルプURL + 添付キャプチャ",
     "default_enabled_in_bunken": true,
     "screenshot_enabled": true,
-    "implementation_note": "detection_type=heuristic として検出エンジン側で処理。文賢画面で初期OFFの項目も、このデータでは enabled=true として動作対象にしている。必要ならUIトグルで制御する。"
+    "implementation_note": "detection_type=heuristicとして検出エンジン側で処理。文賢画面で初期OFFの項目も、このデータではenabled=trueとして動作対象にしている。必要ならUIトグルで制御する。"
   },
   {
     "id": 212,
