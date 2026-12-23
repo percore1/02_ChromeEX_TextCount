@@ -81,7 +81,7 @@ Webページ上で選択した範囲の文字数を、指定ルールに基づ�
 - 校閲エンジン `proofreading.js` はサイドパネル・全画面ツールの双方から再利用される共有モジュール
 - 校閲ルールは `text_checklist.json` を正本とし、CSV/MD は人間用。ファイル名は今後も変えない
 - 過去バージョンは Git の commit 履歴で管理する（別名ファイルは作らない）
-- サイドパネル↔全画面ツールのテキスト引き継ぎは `chrome.storage.session`（依頼ごとの鍵: `reviewToolText:<UUID>`）経由。鍵はURLのハッシュで渡す
+- サイドパネル↔全画面ツールのテキスト引き継ぎは`chrome.storage.session`（依頼ごとの鍵: `reviewToolText:<UUID>`）経由。鍵はURLのハッシュで渡す
 
 ---
 
@@ -447,7 +447,7 @@ AI API 連携や自動リライトは行わない。
 | `regex` | RegexDetector | `pattern` を `new RegExp(pattern, 'gu')` で検出。try/catch で個別保護、無限ループ対策あり | `span` |
 | `sentence_metric` | SentenceMetricDetector | `pattern` を DSL（`sentence_length>=N` / `comma_count>=N` / 複数条件は `AND`）として解釈し、文単位で判定 | `sentence`（文全体） |
 | `sequence` | SequenceDetector | カテゴリ別ロジック（同助詞連続 / 同文末表現連続 / 表記揺れ alias_groups） | `span` または `sentence` |
-| `heuristic` | HeuristicDetector | `pattern` に従う判定（カテゴリ名では分岐しない）。`A OR B` は解釈できる最初の数値条件を使い、数値条件が無ければ正規表現として検出 | `span` または `sentence` |
+| `heuristic` | HeuristicDetector | `pattern`に従う判定（カテゴリ名では分岐しない）。`A OR B`は解釈できる最初の数値条件を使い、数値条件が無ければ正規表現として検出 | `span`または`sentence` |
 | `manual` | （非検出） | 検出は行わず、UI 上で「自動検出対象外の確認項目」として一覧表示 | – |
 
 #### 11.4.1 DSL の取扱い（安全性）
@@ -727,7 +727,7 @@ AI API 連携や自動リライトは行わない。
 
 - サイドパネルの校閲チェックタブ最上部にある「⛶ 全画面校閲ツールを開く」ボタンをクリック
 - 新規 Chrome タブで `chrome.runtime.getURL('review.html')` を開く
-- サイドパネルで保持中の `rawText` を `chrome.storage.session` 経由で引き継ぐ（依頼ごとの鍵 `reviewToolText:<UUID>` をURLのハッシュで渡し、受け取り後は削除）。失敗したときは入力欄に案内を出す
+- サイドパネルで保持中の`rawText`を`chrome.storage.session`経由で引き継ぐ（依頼ごとの鍵`reviewToolText:<UUID>`をURLのハッシュで渡し、受け取り後は削除）。失敗したときは入力欄に案内を出す
 
 ### 12.3 画面レイアウト
 
