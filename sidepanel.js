@@ -92,6 +92,7 @@ function initTabs() {
 
 let selectionRequestSeq = 0;
 let fileResult = null;
+let fileStatus = ''; // ファイルの結果がまだ無い理由（読み込み中など）
 
 function isInputTabActive(id) {
   return document.getElementById(id).classList.contains('active');
@@ -107,7 +108,15 @@ function showInputResult(target) {
     displayResult(text.trim() ? processPlainText(text) : null);
   } else {
     displayResult(fileResult);
+    if (!fileResult && fileStatus) showStatus(fileStatus);
   }
+}
+
+// ファイルの状態を変えたら必ず呼ぶ。表示と全画面への引き継ぎ元（lastResult）をそろえる
+function setFileState(result, status = '') {
+  fileResult = result;
+  fileStatus = status;
+  if (isInputTabActive('tab-file')) showInputResult('tab-file');
 }
 
 // ====== 自動同期（選択検出） ======
@@ -217,18 +226,23 @@ let fileReadSeq = 0;
 
 async function handleFile(file, fileInfo) {
   const seq = ++fileReadSeq;
-  fileResult = null;
   const name = file.name.toLowerCase();
   fileInfo.style.display = 'block';
   fileInfo.classList.remove('error');
   fileInfo.textContent = `読み込み中: ${file.name}`;
+  // 前のファイルの結果を、読み終わるまで見せない・全画面へ渡さない
+  setFileState(null, 'ファイルを読み込み中です');
 
   try {
     if (name.endsWith('.txt')) {
-      const text = decodeTextBuffer(await file.arrayBuffer());
+      const buffer = await file.arrayBuffer();
       if (seq !== fileReadSeq) return; // 後から選んだファイルを優先する
-      fileInfo.textContent = `${file.name}（${formatBytes(file.size)}）を読み込みました${text.includes('\uFFFD') ? '（一部の文字を読めませんでした）' : ''}`;
-      fileResult = processPlainText(text);
+      const text = decodeTextBuffer(buffer);
+      if (text === null) {
+        askEncoding(file, buffer, fileInfo, seq);
+        return;
+      }
+      showTextFile(file, text, fileInfo);
     } else if (name.endsWith('.docx')) {
       const arrayBuffer = await file.arrayBuffer();
       const styleMap = [
@@ -252,36 +266,87 @@ async function handleFile(file, fileInfo) {
       const html = (await mammoth.convertToHtml({ arrayBuffer }, { styleMap })).value;
       if (seq !== fileReadSeq) return;
       fileInfo.textContent = `${file.name}（${formatBytes(file.size)}）を読み込みました`;
-      fileResult = processHtml(html);
+      setFileState(processHtml(html));
     } else {
       throw new Error('対応していないファイル形式です（.txt / .docx のみ）');
     }
-    if (isInputTabActive('tab-file')) displayResult(fileResult);
   } catch (e) {
     if (seq !== fileReadSeq) return;
     fileInfo.classList.add('error');
     fileInfo.textContent = `エラー: ${e.message || 'ファイルの読み込みに失敗しました'}`;
-    if (isInputTabActive('tab-file')) displayResult(null);
+    setFileState(null);
   }
 }
 
-// 文字コードを判定して読む。判定できないときは文字化けのまま数えず、エラーにする
+function showTextFile(file, text, fileInfo) {
+  fileInfo.classList.remove('error');
+  fileInfo.textContent = `${file.name}（${formatBytes(file.size)}）を読み込みました${text.includes('\uFFFD') ? '（一部の文字を読めませんでした）' : ''}`;
+  setFileState(processPlainText(text));
+}
+
+// 1バイトでも読めなければnull
+function decodeStrict(bytes, encoding) {
+  try {
+    return new TextDecoder(encoding, { fatal: true }).decode(bytes);
+  } catch (e) {
+    return null;
+  }
+}
+
+function bomEncoding(bytes) {
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return 'utf-8';
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return 'utf-16le';
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return 'utf-16be';
+  return '';
+}
+
+// 文字コードを1つに決められたときだけ本文を返す。
+// 決められないときはnullを返し、文字化けしたまま数えない
 function decodeTextBuffer(buffer) {
   const bytes = new Uint8Array(buffer);
-  const decode = (encoding, fatal) => new TextDecoder(encoding, { fatal }).decode(bytes);
-  if (bytes[0] === 0xff && bytes[1] === 0xfe) return decode('utf-16le', false);
-  if (bytes[0] === 0xfe && bytes[1] === 0xff) return decode('utf-16be', false);
+  const bom = bomEncoding(bytes);
+  if (bom) return decodeStrict(bytes, bom);
 
-  const utf8 = decode('utf-8', false);
-  const broken = (utf8.match(/\uFFFD/g) || []).length;
-  const readable = (utf8.match(/[\u0080-\uFFFC]/g) || []).length;
-  // 数文字だけ壊れたUTF-8は、Shift_JISとみなさずそのまま読む
-  if (broken === 0 || readable > broken) return utf8;
-  try {
-    return decode('shift_jis', true);
-  } catch (e) {
-    throw new Error('文字コードを判定できません。UTF-8で保存し直してください');
-  }
+  const utf8 = decodeStrict(bytes, 'utf-8');
+  if (utf8 !== null) return utf8;
+  const sjis = decodeStrict(bytes, 'shift_jis');
+  // 一部が壊れたUTF-8やEUC-JPも、Shift_JISとしてエラーなく読めることがある
+  if (sjis === null || looksLikeBrokenUtf8(bytes) || decodeStrict(bytes, 'euc-jp') !== null) return null;
+  return sjis;
+}
+
+// 正しいShift_JISでも「るあ」などは偶然UTF-8の1文字に見える。
+// 2文字以上続くか、読めた文字が全体の2割以上なら、壊れたUTF-8の疑いがある
+function looksLikeBrokenUtf8(bytes) {
+  const loose = new TextDecoder('utf-8').decode(bytes);
+  const readable = (loose.match(/[\u0800-\uFFFC]/g) || []).length;
+  const broken = (loose.match(/\uFFFD/g) || []).length;
+  return /[\u0800-\uFFFC]{2}/.test(loose) || readable * 4 >= broken;
+}
+
+const ENCODING_LABELS = {
+  'utf-8': 'UTF-8', 'shift_jis': 'Shift_JIS', 'euc-jp': 'EUC-JP', 'utf-16le': 'UTF-16', 'utf-16be': 'UTF-16'
+};
+
+// 文字コードごとの見え方を並べ、利用者に選んでもらう。選ぶまでは数えない
+function askEncoding(file, buffer, fileInfo, seq) {
+  const bytes = new Uint8Array(buffer);
+  const bom = bomEncoding(bytes);
+  fileInfo.classList.add('error');
+  fileInfo.textContent = `${file.name}の文字コードを判定できません。正しく読めるものを選んでください。どれも読めないときは、UTF-8で保存し直してください。`;
+  (bom ? [bom] : ['utf-8', 'shift_jis', 'euc-jp']).forEach(encoding => {
+    const text = new TextDecoder(encoding).decode(bytes);
+    const from = Math.max(0, text.search(/[^\x00-\x7f]/) - 5);
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'encoding-choice';
+    btn.textContent = `${ENCODING_LABELS[encoding]}：${text.slice(from, from + 30)}`;
+    btn.addEventListener('click', () => {
+      if (seq === fileReadSeq) showTextFile(file, text, fileInfo);
+    });
+    fileInfo.appendChild(btn);
+  });
+  setFileState(null, '文字コードを選ぶと、結果が表示されます');
 }
 
 function formatBytes(bytes) {
@@ -344,7 +409,8 @@ function applyTextExclusions(text, appliedRules) {
   text = text.replace(citationRegex, '');
   if (beforeCitation !== text) appliedRules.push('引用元・参照・出典等の行を除外');
 
-  const urlRegex = /(https?:\/\/|www\.)[\w\-.~:\/?#\[\]@!$&'()*+,;=%]*/g;
+  // 半角の丸括弧は、URLの中で対になっているときだけURLとみなす
+  const urlRegex = /(https?:\/\/|www\.)(?:[\w\-.~:\/?#\[\]@!$&'*+,;=%]|\([\w\-.~:\/?#\[\]@!$&'*+,;=%]*\))*/g;
   const beforeUrl = text;
   text = text.replace(urlRegex, '');
   if (beforeUrl !== text) appliedRules.push('URL を除外');

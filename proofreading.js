@@ -94,8 +94,9 @@
   // 検出時はマスク済みテキストを使うが、表示・抽出は原文を使う
   function maskUrls(text) {
     if (!text) return '';
-    // 日本語は空白で区切らないため、URLに使えるASCII文字だけをURLとみなす
-    const URL_REGEX = /(https?:\/\/|www\.)[\w\-.~:\/?#\[\]@!$&'()*+,;=%]*/g;
+    // 日本語は空白で区切らないため、URLに使えるASCII文字だけをURLとみなす。
+    // 半角の丸括弧は、URLの中で対になっているときだけURLとみなす
+    const URL_REGEX = /(https?:\/\/|www\.)(?:[\w\-.~:\/?#\[\]@!$&'*+,;=%]|\([\w\-.~:\/?#\[\]@!$&'*+,;=%]*\))*/g;
     let masked = '';
     let lastEnd = 0;
     let m;

@@ -44,20 +44,86 @@ function loadSidepanel(extra = {}) {
   return ctx;
 }
 
-// ファイル読み込みだけを動かし、表示された結果とメッセージを記録する
-function loadFileTab() {
-  const element = { style: {}, textContent: '', classList: { contains: () => true, add() {}, remove() {} } };
-  const ctx = loadSidepanel({ document: { addEventListener() {}, getElementById: () => element } });
+function makeElement() {
+  const classes = new Set();
+  let text = '';
+  return {
+    style: {}, value: '', children: [], handlers: {},
+    classList: {
+      contains: c => classes.has(c),
+      add: c => classes.add(c),
+      remove: c => classes.delete(c),
+      toggle: (c, on) => (on ? classes.add(c) : classes.delete(c))
+    },
+    get textContent() { return text; },
+    set textContent(v) { text = v; this.children = []; }, // 本物のDOMと同じく、子要素も消える
+    set innerHTML(v) { this.children = []; },
+    appendChild(child) { this.children.push(child); },
+    addEventListener(type, fn) { this.handlers[type] = fn; }
+  };
+}
+
+// 入力タブ・表示・全画面への引き継ぎを、実物のコードのまま動かす
+function loadPanel() {
+  const elements = new Map();
+  const byId = id => {
+    if (!elements.has(id)) elements.set(id, makeElement());
+    return elements.get(id);
+  };
+  const saved = {};
+  const urls = [];
+  let n = 0;
+  const ctx = loadSidepanel({
+    document: { addEventListener() {}, getElementById: byId, createElement: makeElement },
+    crypto: { randomUUID: () => String(++n) },
+    chrome: {
+      storage: { session: { set: async o => { Object.assign(saved, o); } } },
+      runtime: { getURL: p => p },
+      tabs: { create: ({ url }) => urls.push(url) }
+    }
+  });
+  ctx.fetchSelection = () => ctx.displayResult({ ...ctx.processPlainText('ページの選択') });
+  ctx.initOpenFullscreen();
+
   const shown = [];
-  ctx.displayResult = r => { if (r) shown.push(r.rawText); };
-  const info = { style: {}, textContent: '', classList: { add() {}, remove() {} } };
-  const open = (name, buffer) => ctx.handleFile({
-    name,
-    size: 1,
-    arrayBuffer: async () => buffer,
-    text: async () => new TextDecoder().decode(await buffer)
-  }, info);
-  return { shown, info, open };
+  const display = ctx.displayResult;
+  ctx.displayResult = r => {
+    if (r) shown.push(r.rawText);
+    display(r);
+  };
+  const info = byId('file-info');
+  const panel = {
+    shown, info, urls, byId,
+    open: (name, buffer) => ctx.handleFile({
+      name,
+      size: 1,
+      arrayBuffer: async () => buffer,
+      text: async () => new TextDecoder().decode(await buffer)
+    }, info),
+    tab(id) {
+      ['tab-auto', 'tab-paste', 'tab-file'].forEach(t => byId(t).classList.remove('active'));
+      byId(id).classList.add('active');
+      ctx.showInputResult(id);
+    },
+    // 全画面ボタンを押し、渡された本文を返す。何も渡さなければnull
+    async fullscreen() {
+      await byId('open-fullscreen-btn').handlers.click();
+      const key = urls.at(-1).split('#')[1];
+      return key ? saved[key] : null;
+    },
+    current: () => vm.runInContext('lastResult && lastResult.rawText', ctx),
+    choices: () => info.children.map(b => b.textContent),
+    choose: label => info.children.find(b => b.textContent.startsWith(label)).handlers.click()
+  };
+  panel.tab('tab-file');
+  return panel;
+}
+
+// 好きなタイミングで読み終わるファイル
+function slowFile(text) {
+  let release;
+  const buffer = new Promise(resolve => { release = () => resolve(toBuffer(Buffer.from(text))); });
+  return { buffer, release };
 }
 
 // ====== ページ側（content.js） ======
@@ -80,6 +146,7 @@ function loadContent({ texts, from, to }) {
   userRange.setEnd(nodes[to[0]], to[1]);
 
   const state = { nodes, sent: [], timers: [], listener: null };
+  const handlers = {};
   state.selection = {
     rangeCount: 1,
     range: userRange,
@@ -91,7 +158,7 @@ function loadContent({ texts, from, to }) {
     window: { location: { hostname: 'example.com' }, getSelection: () => state.selection },
     document: {
       body: {},
-      addEventListener() {},
+      addEventListener: (type, fn) => { handlers[type] = fn; },
       createRange: makeRange,
       createTreeWalker: () => {
         let i = 0;
@@ -122,11 +189,22 @@ function loadContent({ texts, from, to }) {
     return { hasSelection: rawText !== '', rawText };
   };
 
-  // selectionchangeが起きて150ミリ秒たった状態
+  state.fire = (type, event = {}) => { if (handlers[type]) handlers[type](event); };
+  // 最後のイベントから150ミリ秒たった状態
+  state.settle = () => state.timers.pop()();
   state.selectionChanged = () => {
-    state.ctx.triggerSelectionCheck();
-    state.timers.pop()();
+    state.fire('selectionchange');
+    state.settle();
   };
+  // 利用者がnode番目のテキストのstart〜endを選ぶ
+  state.select = (node, start, end) => {
+    const r = makeRange();
+    r.setStart(nodes[node], start);
+    r.setEnd(nodes[node], end);
+    r.collapsed = start === end;
+    state.selection.range = r;
+  };
+  state.shown = () => state.sent.map(m => m.data.rawText);
   state.request = message => {
     const box = { replied: false, value: undefined };
     state.listener(message, {}, v => { box.replied = true; box.value = v; });
@@ -163,6 +241,85 @@ test('TC-01: ジャンプのあとに利用者が選び直したら、結果を�
   s.selection.range = next;
   s.selectionChanged();
   assert.deepEqual(s.sent.map(m => m.data.rawText), ['が選択。', 'が先頭。']);
+});
+
+const twoParagraphs = () =>
+  loadContent({ texts: ['iphoneです。Youtubeです。', '更新しました。'], from: [0, 0], to: [0, 19] });
+
+test('TC-01: ジャンプ直後は維持し、別の語、元のジャンプ先の順に選び直すと毎回更新する', () => {
+  const s = twoParagraphs();
+  s.selectionChanged();
+  assert.equal(s.jump('iphone').ok, true);
+  s.selectionChanged();
+  assert.deepEqual(s.shown(), ['iphoneです。Youtubeです。']);
+
+  s.select(1, 0, 2);
+  s.selectionChanged();
+  s.select(0, 0, 6);
+  s.selectionChanged();
+  assert.deepEqual(s.shown(), ['iphoneです。Youtubeです。', '更新', 'iphone']);
+
+  // 選び直した語へもう一度ジャンプしても、結果は置き換わらない
+  assert.equal(s.jump('phone').ok, true);
+  s.selectionChanged();
+  assert.equal(s.shown().length, 3);
+});
+
+test('TC-01: ジャンプ先をその場で選び直しても更新する（150ミリ秒以内の操作）', () => {
+  const s = twoParagraphs();
+  s.selectionChanged();
+  s.jump('iphone');
+  s.selectionChanged();
+  s.select(0, 3, 3); // ダブルクリックの1回目で選択がつぶれる
+  s.fire('selectionchange');
+  s.select(0, 0, 6);
+  s.fire('selectionchange');
+  s.settle();
+  assert.deepEqual(s.shown(), ['iphoneです。Youtubeです。', 'iphone']);
+});
+
+test('TC-01: selectionchangeが1回にまとまっても、利用者の選択なら更新する', () => {
+  const s = twoParagraphs();
+  s.selectionChanged();
+  s.jump('iphone');
+  s.selectionChanged();
+  s.fire('selectstart');
+  s.selectionChanged();
+  assert.deepEqual(s.shown(), ['iphoneです。Youtubeです。', 'iphone']);
+});
+
+test('TC-01: ジャンプ後にスクロールやクリックをしただけでは、結果を置き換えない', () => {
+  const s = twoParagraphs();
+  s.selectionChanged();
+  s.jump('iphone');
+  s.selectionChanged();
+  s.fire('keyup', { isTrusted: true });
+  s.settle();
+  s.fire('selectstart', { defaultPrevented: true });
+  s.fire('mouseup', { isTrusted: true });
+  s.settle();
+  assert.deepEqual(s.shown(), ['iphoneです。Youtubeです。']);
+});
+
+// 本文, 数える文字
+const PAREN_CASES = [
+  ['この記事(https://example.com)です。', 'この記事()です。'],
+  ['一覧(https://a.example/)(https://b.example/)です', '一覧()()です'],
+  ['https://example.com(参考)です', '(参考)です'],
+  ['https://example.com/wiki/A_(b)を見る', 'を見る'],
+  ['(https://example.com/wiki/A_(b))を見る', '()を見る']
+];
+
+test('TC-02: 本文の半角括弧は残し、URLの中で対になった括弧はURLとして除く', async () => {
+  const panel = loadSidepanel();
+  for (const [text, counted] of PAREN_CASES) {
+    assert.equal(panel.processPlainText(text).previewText, counted);
+    assert.equal(processFakeSelection([['p', text]]).previewText, counted);
+    const masked = loadEngine(() => RULES)._internals.maskUrls(text);
+    assert.equal(masked.replace(/ /g, ''), counted);
+    assert.equal(masked.length, text.length);
+  }
+  assert.equal(panel.processPlainText(PAREN_CASES[0][0]).countedLength, 9);
 });
 
 test('TC-02: URL直後の日本語を数える（貼り付け・ファイル）', () => {
@@ -289,24 +446,64 @@ test('TC-07: 同梱ルールで検査できないのは、語句が未登録の1
   assert.equal((result.skipped || []).map(s => s.id).join(','), '198');
 });
 
-test('TC-08: Shift_JISのファイルを文字化けさせない', async () => {
-  const tab = loadFileTab();
-  await tab.open('sjis.txt', toBuffer([0x93, 0xfa, 0x96, 0x7b]));
-  assert.deepEqual(tab.shown, ['日本']);
+const SJIS_HANBAI = [0x8f, 0xda, 0x8d, 0xd7, 0x94, 0xcc, 0x94, 0x84]; // 詳細販売
+
+test('TC-08: 正しいUTF-8（BOMの有無）とShift_JISは、選ばせずに読む', async () => {
+  const cases = [
+    ['詳細販売', Buffer.from('詳細販売')],
+    ['詳細販売', [0xef, 0xbb, 0xbf, ...Buffer.from('詳細販売')]],
+    ['詳細販売', SJIS_HANBAI],
+    ['日本', [0x93, 0xfa, 0x96, 0x7b]],
+    // 「るあ」はE9 82 A0を含み、UTF-8の1文字にも見える
+    ['日本日本日本るあ', [0x93, 0xfa, 0x96, 0x7b, 0x93, 0xfa, 0x96, 0x7b, 0x93, 0xfa, 0x96, 0x7b, 0x82, 0xe9, 0x82, 0xa0]],
+    ['日本', [0xff, 0xfe, 0xe5, 0x65, 0x2c, 0x67]]
+  ];
+  for (const [expected, bytes] of cases) {
+    const tab = loadPanel();
+    await tab.open('a.txt', toBuffer(bytes));
+    assert.deepEqual(tab.shown, [expected]);
+    assert.equal(tab.byId('counted-length').textContent, String(expected.length));
+    assert.doesNotMatch(tab.info.textContent, /読めませんでした|判定できません/);
+  }
 });
 
-test('TC-08: 不明な文字コードは数えず、エラーにする', async () => {
-  const tab = loadFileTab();
-  await tab.open('broken.txt', toBuffer([0x81, 0x20]));
-  assert.deepEqual(tab.shown, []);
-  assert.match(tab.info.textContent, /文字コードを判定できません/);
+test('TC-08: 壊れた・決めきれないファイルは、選ぶまで数えず全画面へも渡さない', async () => {
+  const cases = {
+    'どの文字コードでも読めない': [0x81, 0x20],
+    '1バイト余分なUTF-8': [...Buffer.from('あいうえお'), 0xff],
+    'Shift_JISとしても読める、壊れたUTF-8': [...Buffer.from('ああ'), 0xe3, 0x81],
+    'BOM付きの壊れたUTF-8': [0xef, 0xbb, 0xbf, ...SJIS_HANBAI],
+    '途中で切れたUTF-16': [0xff, 0xfe, 0xe5, 0x65, 0x2c],
+    'EUC-JP': [0xa4, 0xa2, 0xe0, 0xa4]
+  };
+  for (const [name, bytes] of Object.entries(cases)) {
+    const tab = loadPanel();
+    await tab.open('a.txt', toBuffer(bytes));
+    assert.deepEqual(tab.shown, [], name);
+    assert.match(tab.info.textContent, /文字コードを判定できません/, name);
+    assert.ok(tab.choices().length > 0, name);
+    assert.equal(await tab.fullscreen(), null, name);
+  }
 });
 
-test('TC-08: 1文字だけ壊れたUTF-8は、そのまま読んで知らせる', async () => {
-  const tab = loadFileTab();
-  await tab.open('utf8.txt', toBuffer([...Buffer.from('あいうえお'), 0xff]));
-  assert.deepEqual(tab.shown, ['あいうえお\uFFFD']);
+test('TC-08: 文字コードを選ぶと数え、読めない文字があれば知らせる', async () => {
+  const tab = loadPanel();
+  await tab.open('a.txt', toBuffer([...Buffer.from('あいうえお'), 0xff]));
+  assert.deepEqual(tab.choices().map(c => c.split('：')[0]), ['UTF-8', 'Shift_JIS', 'EUC-JP']);
+  tab.choose('UTF-8');
+  assert.equal(tab.current(), 'あいうえお\uFFFD');
   assert.match(tab.info.textContent, /一部の文字を読めませんでした/);
+  assert.equal(tab.info.classList.contains('error'), false);
+});
+
+test('TC-08: 選ぶ前に別のファイルを開いたら、古い選択肢は効かない', async () => {
+  const tab = loadPanel();
+  await tab.open('a.txt', toBuffer([0x81, 0x20]));
+  const old = tab.info.children[0];
+  await tab.open('b.txt', toBuffer(Buffer.from('新しい')));
+  old.handlers.click();
+  assert.equal(tab.current(), '新しい');
+  assert.equal(tab.choices().length, 0);
 });
 
 test('TC-09: ます調の文を体言止めにしない', async () => {
@@ -410,6 +607,27 @@ test('TC-14: 複数の要素にまたがる文も、選択範囲の中を探す'
   assert.equal(s.nodes.indexOf(s.selection.range.endContainer), 3);
 });
 
+test('TC-14: 選択の終わりより後ろにある語へはジャンプしない', () => {
+  const s = loadContent({ texts: ['iphoneです。Youtubeです。'], from: [0, 0], to: [0, 9] });
+  s.selectionChanged();
+  assert.equal(s.jump('Youtube').ok, false);
+  assert.equal(s.jump('Youtube', { allowCrossNode: true }).ok, false);
+  assert.equal(s.jump('です。Y', { allowCrossNode: true }).ok, false); // 終わりをまたぐ語
+  assert.equal(s.selection.range.endOffset, 9); // 利用者の選択を動かさない
+  assert.equal(s.jump('です。').ok, true); // 終わりちょうどの語
+  assert.equal(s.selection.range.endOffset, 9);
+});
+
+test('TC-14: 複数の要素を選んだときも、最後の要素の途中で止める', () => {
+  const s = loadContent({ texts: ['前が選', '択。が選択。'], from: [0, 1], to: [1, 2] });
+  s.selectionChanged();
+  assert.equal(s.jump('が選択。').ok, false);
+  assert.equal(s.jump('が選択。', { allowCrossNode: true, occurrenceIndex: 1 }).ok, false);
+  assert.equal(s.jump('が選択。', { allowCrossNode: true }).ok, true);
+  assert.equal(s.nodes.indexOf(s.selection.range.startContainer), 0);
+  assert.equal(s.selection.range.endOffset, 2);
+});
+
 test('TC-14: 選択範囲がつぶれたら、従来どおりページ全体を探す', () => {
   const s = onePage();
   s.selectionChanged();
@@ -419,14 +637,61 @@ test('TC-14: 選択範囲がつぶれたら、従来どおりページ全体を�
 });
 
 test('TC-18: 遅れて読み終えた古いファイルで上書きしない', async () => {
-  const tab = loadFileTab();
-  let releaseOld;
-  const slow = new Promise(resolve => { releaseOld = () => resolve(toBuffer(Buffer.from('古い'))); });
-  const oldRead = tab.open('old.txt', slow);
+  const tab = loadPanel();
+  const old = slowFile('古い');
+  const oldRead = tab.open('old.txt', old.buffer);
   await tab.open('new.txt', toBuffer(Buffer.from('新しい')));
-  releaseOld();
+  old.release();
   await oldRead;
   assert.deepEqual(tab.shown, ['新しい']);
+  assert.equal(await tab.fullscreen(), '新しい');
+});
+
+test('TC-18: 次のファイルを読み込み中は、前の原稿を見せず全画面へも渡さない', async () => {
+  const tab = loadPanel();
+  await tab.open('one.txt', toBuffer(Buffer.from('以前の原稿')));
+  assert.equal(await tab.fullscreen(), '以前の原稿');
+
+  const two = slowFile('次の原稿');
+  const reading = tab.open('two.txt', two.buffer);
+  assert.equal(await tab.fullscreen(), null);
+  assert.equal(tab.byId('results').style.display, 'none');
+  assert.match(tab.byId('status').textContent, /読み込み中/);
+
+  two.release();
+  await reading;
+  assert.equal(await tab.fullscreen(), '次の原稿');
+});
+
+test('TC-18: 読み込み中でも、ほかの入力タブの原稿は全画面へ渡せる', async () => {
+  const tab = loadPanel();
+  tab.byId('paste-area').value = '貼り付けた原稿';
+  const file = slowFile('ファイルの原稿');
+  const reading = tab.open('a.txt', file.buffer);
+
+  tab.tab('tab-paste');
+  assert.equal(await tab.fullscreen(), '貼り付けた原稿');
+  tab.tab('tab-auto');
+  assert.equal(await tab.fullscreen(), 'ページの選択');
+  tab.tab('tab-file');
+  assert.equal(await tab.fullscreen(), null);
+  assert.match(tab.byId('status').textContent, /読み込み中/);
+
+  tab.tab('tab-paste');
+  file.release();
+  await reading;
+  assert.equal(await tab.fullscreen(), '貼り付けた原稿'); // 読み終わっても横取りしない
+  tab.tab('tab-file');
+  assert.equal(await tab.fullscreen(), 'ファイルの原稿');
+});
+
+test('TC-18: 読み込みに失敗したら、前の原稿に戻さずエラーを出す', async () => {
+  const tab = loadPanel();
+  await tab.open('one.txt', toBuffer(Buffer.from('以前の原稿')));
+  await tab.open('two.txt', Promise.reject(new Error('読めません')));
+  assert.match(tab.info.textContent, /エラー: 読めません/);
+  assert.equal(await tab.fullscreen(), null);
+  assert.doesNotMatch(tab.byId('status').textContent, /読み込み中/);
 });
 
 test('TC-22: storage.sessionとサイドパネルが使える版を最低版にする', () => {

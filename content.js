@@ -2,17 +2,22 @@ let cachedResult = null;
 let cacheTimer = null;
 // 利用者が最後に選んだ範囲（ページ内ジャンプで探す範囲）
 let lastUserRange = null;
-// ジャンプ表示のために拡張機能自身が作った選択範囲
+// ジャンプ表示のために拡張機能自身が作った選択範囲。
+// 利用者が選択を動かした時点でnullに戻し、同じ場所の選び直しを無視しない
 let jumpRange = null;
 
+// 今の選択がジャンプ表示のままか。違っていれば、ジャンプの記録を捨てる
 function isJumpSelection() {
+  if (!jumpRange) return false;
   const sel = window.getSelection();
-  if (!jumpRange || !sel || sel.rangeCount === 0) return false;
-  const r = sel.getRangeAt(0);
-  return r.startContainer === jumpRange.startContainer
+  const r = sel && sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+  const same = !!r
+    && r.startContainer === jumpRange.startContainer
     && r.startOffset === jumpRange.startOffset
     && r.endContainer === jumpRange.endContainer
     && r.endOffset === jumpRange.endOffset;
+  if (!same) jumpRange = null;
+  return same;
 }
 
 // 利用者の選択だけを読む。ジャンプ表示の選択は無視する
@@ -26,12 +31,16 @@ function readUserSelection() {
   return result;
 }
 
-// node内で探し始める位置。利用者の選択範囲の外なら-1
+// node内で探す範囲 [開始, 終了]。利用者の選択範囲の外ならnull
 // 画面の作り直しで範囲がつぶれたときは、従来どおりページ全体を探す
-function searchStartIn(node) {
-  if (lastUserRange.collapsed) return 0;
-  if (!lastUserRange.intersectsNode(node)) return -1;
-  return node === lastUserRange.startContainer ? lastUserRange.startOffset : 0;
+function searchBoundsIn(node) {
+  const length = (node.nodeValue || '').length;
+  if (lastUserRange.collapsed) return [0, length];
+  if (!lastUserRange.intersectsNode(node)) return null;
+  return [
+    node === lastUserRange.startContainer ? lastUserRange.startOffset : 0,
+    node === lastUserRange.endContainer ? lastUserRange.endOffset : length
+  ];
 }
 
 function triggerSelectionCheck() {
@@ -46,7 +55,15 @@ function triggerSelectionCheck() {
   }, 150);
 }
 
-document.addEventListener('selectionchange', triggerSelectionCheck, true);
+// 150ミリ秒の待ちを挟むと、途中の「別の範囲」を見落とす。選択が動いたらすぐ確かめる
+document.addEventListener('selectionchange', () => {
+  isJumpSelection();
+  triggerSelectionCheck();
+}, true);
+// 利用者の操作でだけ起きる。同じ語をすばやく選び直し、selectionchangeが1回にまとまる場合に備える
+document.addEventListener('selectstart', (e) => {
+  if (!e.defaultPrevented) jumpRange = null;
+});
 document.addEventListener('mouseup', triggerSelectionCheck);
 document.addEventListener('keyup', triggerSelectionCheck);
 
@@ -117,10 +134,10 @@ function highlightCrossNodeInPage(prefix, occurrenceIndex) {
   let pageText = '';
   let node;
   while ((node = walker.nextNode())) {
-    const start = searchStartIn(node);
-    if (start < 0) continue;
+    const bounds = searchBoundsIn(node);
+    if (!bounds) continue;
     // 選択開始より前は同じ長さの空白にして、位置を保ったまま検索対象から外す
-    const t = ' '.repeat(start) + (node.nodeValue || '').slice(start);
+    const t = ' '.repeat(bounds[0]) + (node.nodeValue || '').slice(bounds[0], bounds[1]);
     segments.push({ node, text: t, offset: pageText.length });
     pageText += t;
   }
@@ -230,10 +247,10 @@ function highlightInPage(keyword, occurrenceIndex) {
   let nth = 0;
   let node;
   while ((node = walker.nextNode())) {
-    const start = searchStartIn(node);
-    if (start < 0) continue;
-    const value = node.nodeValue || '';
-    let from = start;
+    const bounds = searchBoundsIn(node);
+    if (!bounds) continue;
+    const value = (node.nodeValue || '').slice(0, bounds[1]);
+    let from = bounds[0];
     while (from <= value.length) {
       const idx = value.indexOf(keyword, from);
       if (idx === -1) break;
@@ -376,7 +393,8 @@ function processSelection() {
     text = text.replace(citationRegex, '');
     if (beforeCitation !== text) appliedRules.push('引用元・参照・出典等の行を除外');
 
-    const urlRegex = /(https?:\/\/|www\.)[\w\-.~:\/?#\[\]@!$&'()*+,;=%]*/g;
+    // 半角の丸括弧は、URLの中で対になっているときだけURLとみなす
+    const urlRegex = /(https?:\/\/|www\.)(?:[\w\-.~:\/?#\[\]@!$&'*+,;=%]|\([\w\-.~:\/?#\[\]@!$&'*+,;=%]*\))*/g;
     const beforeUrl = text;
     text = text.replace(urlRegex, '');
     if (beforeUrl !== text) appliedRules.push('URL を除外');
