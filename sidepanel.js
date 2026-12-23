@@ -316,12 +316,13 @@ function decodeTextBuffer(buffer) {
 }
 
 // 正しいShift_JISでも「るあ」などは偶然UTF-8の1文字に見える。
-// 2文字以上続くか、読めた文字が全体の2割以上なら、壊れたUTF-8の疑いがある
+// 2文字以上続くか、読めた文字が全体の2割以上なら、壊れたUTF-8の疑いがある。
+// 「んか」などは4バイト文字（サロゲートペア）に見えるので、数に入れない
 function looksLikeBrokenUtf8(bytes) {
   const loose = new TextDecoder('utf-8').decode(bytes);
-  const readable = (loose.match(/[\u0800-\uFFFC]/g) || []).length;
+  const readable = (loose.match(/[\u0800-\uD7FF\uE000-\uFFFC]/g) || []).length;
   const broken = (loose.match(/\uFFFD/g) || []).length;
-  return /[\u0800-\uFFFC]{2}/.test(loose) || readable * 4 >= broken;
+  return /[\u0800-\uD7FF\uE000-\uFFFC]{2}/.test(loose) || readable * 4 >= broken;
 }
 
 const ENCODING_LABELS = {
