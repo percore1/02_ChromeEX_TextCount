@@ -369,6 +369,21 @@ test('TC-02: URL直後の日本語を数える（ページの選択）', () => {
   assert.equal(processFakeSelection([['p', '詳細はhttps://example.com/をご覧ください。']]).countedLength, 11);
 });
 
+test('TC-02: URLのパス直後に続く日本語6文字を数える', async () => {
+  const text = 'https://example.com/path日本語テスト';
+  const pasted = loadSidepanel().processPlainText(text);
+  const selected = processFakeSelection([['p', text]]);
+  for (const result of [pasted, selected]) {
+    assert.equal(result.previewText, '日本語テスト');
+    assert.equal(result.countedLength, 6);
+  }
+
+  const tab = loadPanel();
+  await tab.open('a.txt', toBuffer(Buffer.from(text)));
+  assert.equal(tab.byId('preview').textContent, '日本語テスト');
+  assert.equal(tab.byId('counted-length').textContent, '6');
+});
+
 test('TC-04: 画面に出ないscriptやstyleの中身を数えない', () => {
   const result = processFakeSelection([['p', '本文です。'], ['script', 'var a=1;'], ['style', 'p{}']]);
   assert.equal(result.countedLength, 5);
